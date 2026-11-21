@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "84117815194",
+    "project_id": "roamingiq2",
+    "storage_bucket": "roamingiq2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:84117815194:android:d1a292eb873f5a6628c423",
+        "android_client_info": {
+          "package_name": "com.roamingiq.app.v2"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "84117815194-3su77re356pi189lj769jl0pkuij3qp2.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.roamingiq.app.v2",
+            "certificate_hash": "6b5281c0ea23fcc8f8d40311b567ede3083d4204"
+          }
+        },
+        {
+          "client_id": "84117815194-4490q00fe1msku22sli8oqcld70ie2k0.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAhwHgweehmpkvVlgUABDffsOnNAjKbk84"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "84117815194-4490q00fe1msku22sli8oqcld70ie2k0.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

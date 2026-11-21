@@ -1,0 +1,33 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    function isAdmin() {
+      return isAuthenticated() && (request.auth.token.admin == true || request.auth.uid == 'admin_user');
+    }
+    function isOperator() {
+      return isAuthenticated();
+    }
+    
+    match /properties/{propertyId}/images/{imageId} {
+      allow read: if true;
+      allow write: if isAdmin() || isOperator();
+    }
+    
+    match /branding_assets/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdmin() || request.resource.size < 10 * 1024 * 1024;
+    }
+
+    match /cms/branding/{category}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdmin() || request.resource.size < 10 * 1024 * 1024;
+    }
+
+    match /operators/{operatorId}/{allPaths=**} {
+      allow read, write: if isAuthenticated() && (request.auth.uid == operatorId || isAdmin());
+    }
+  }
+}

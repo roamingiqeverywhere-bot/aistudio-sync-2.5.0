@@ -1,0 +1,66 @@
+RoamingIQ 2.5.0 DB-INTEGRATED — Termux & Desktop APK Reassembly Guide
+=======================================================================
+
+Original Unmodified APK:
+  release_dist/RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk
+  Size:    31,968,051 bytes (30.49 MiB)
+  SHA-256: 4a38438e32936423f09a436d10a39ca47050205b7a74073b873165f5ca9883b2
+
+Chunk Files in this Folder (each 10,656,017 bytes = 10.16 MiB, strictly < 15 MB):
+  1. RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part00  (10,656,017 bytes / 10.16 MiB)
+  2. RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part01  (10,656,017 bytes / 10.16 MiB)
+  3. RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part02  (10,656,017 bytes / 10.16 MiB)
+
+-----------------------------------------------------------------------
+OPTION A: Android Termux Instructions (Directly on Your Android Phone)
+-----------------------------------------------------------------------
+1. Download all 5 files from `apk_downloads/db_integrated_apk_chunks/`
+   to your phone's `Download` folder:
+     - RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part00
+     - RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part01
+     - RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part02
+     - CHUNK_SHA256SUMS.txt
+     - EXPECTED_APK_SHA256.txt
+
+2. Open Termux on Android and grant shared storage access (first time only):
+     termux-setup-storage
+
+3. Change into your Downloads folder:
+     cd ~/storage/downloads
+
+4. Verify chunk integrity before reassembling:
+     sha256sum -c CHUNK_SHA256SUMS.txt
+   (All three `.part00`, `.part01`, `.part02` lines must say OK.)
+
+5. Reassemble the exact APK:
+     cat RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part00 \
+         RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part01 \
+         RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part02 \
+         > RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk
+
+6. Verify exact file size & SHA-256 against EXPECTED_APK_SHA256.txt:
+     ls -l RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk
+     sha256sum -c EXPECTED_APK_SHA256.txt
+   Expected size:    31968051 bytes
+   Expected SHA-256: 4a38438e32936423f09a436d10a39ca47050205b7a74073b873165f5ca9883b2
+
+7. Install on your Android phone:
+   Open the phone's built-in "Files" app -> Downloads -> tap
+   `RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk` to install.
+
+-----------------------------------------------------------------------
+OPTION B: macOS / Linux Terminal
+-----------------------------------------------------------------------
+  sha256sum -c CHUNK_SHA256SUMS.txt
+  cat RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part00 \
+      RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part01 \
+      RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part02 \
+      > RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk
+  sha256sum -c EXPECTED_APK_SHA256.txt
+
+-----------------------------------------------------------------------
+OPTION C: Windows Command Prompt
+-----------------------------------------------------------------------
+  copy /b RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part00+RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part01+RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk.part02 RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk
+  certutil -hashfile RoamingIQ-2.5.0-DB-INTEGRATED-DEBUG.apk SHA256
+  REM Must match: 4a38438e32936423f09a436d10a39ca47050205b7a74073b873165f5ca9883b2
