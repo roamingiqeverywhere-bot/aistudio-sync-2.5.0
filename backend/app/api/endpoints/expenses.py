@@ -57,6 +57,9 @@ class SettleSplitRequest(BaseModel):
 
 
 def _ensure_expense_tables(c):
+    if getattr(c, "dialect", "sqlite") == "postgresql":
+        # Production/PostgreSQL schema is managed exclusively by explicit SQL migrations (001-005).
+        return
     c.execute("""
     CREATE TABLE IF NOT EXISTS trip_expenses (
         id TEXT PRIMARY KEY,

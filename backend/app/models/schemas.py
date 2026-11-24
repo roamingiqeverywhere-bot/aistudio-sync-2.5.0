@@ -101,6 +101,12 @@ class ChatResponseSchema(BaseModel):
     generated_plan: Optional[TravelPlanSchema] = None
     provider: str = "DETERMINISTIC_HYBRID"
     is_cached: bool = False
+    ai_mode: Optional[str] = None
+    fallback_reason: Optional[str] = None
+    rag_grounded: Optional[bool] = None
+    grounded_sources: List[Dict[str, Any]] = []
+    retrieval_errors: List[str] = []
+    model: Optional[str] = None
 
 class DestinationKnowledgeSchema(BaseModel):
     id: str

@@ -508,10 +508,10 @@ class TestCompleteDbIntegration(unittest.IsolatedAsyncioTestCase):
             rc2 = migration_runner.run_migration(apply=True)
             self.assertEqual(rc2, 0)
 
-            # Verify Migration 003 tables & columns exist in strict PG schema
+            # Verify Migration 001..006 tables & columns exist in strict PG schema
             with connect() as c:
                 applied = migration_runner.get_applied_migrations(c)
-                self.assertEqual(list(applied.keys()), ["001", "002", "003"])
+                self.assertEqual(list(applied.keys()), ["001", "002", "003", "004", "005", "006", "007"])
 
             # Verify Destinations + Knowledge + Excel work under strict PostgreSQL dialect
             saved_dest = destination_service.upsert_destination({

@@ -55,6 +55,11 @@ import kotlinx.coroutines.launch
  * with regional coordinates for Western Ghats, Konkan, and Vidarbha.
  */
 fun getDestinationCoordinates(destination: Destination): LatLng {
+  val lat = destination.latitude
+  val lng = destination.longitude
+  if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 && (lat != 0.0 || lng != 0.0)) {
+    return LatLng(lat, lng)
+  }
   return when (destination.name.lowercase().trim()) {
     "guhagar" -> LatLng(17.4883, 73.1932)
     "mahabaleshwar" -> LatLng(17.9237, 73.6586)
@@ -224,9 +229,9 @@ fun MapScreen(
             )
             Text(
               text = if (isApiKeyConfigured) {
-                "Google Maps SDK • Key: ${mapsApiKey.take(8)}...${mapsApiKey.takeLast(4)}"
+                "Google Maps SDK Ready"
               } else {
-                "Google Maps API Key Missing"
+                "Google Maps API Key Not Configured"
               },
               fontSize = 11.sp,
               color = if (isApiKeyConfigured) TealAccent else StatusRed

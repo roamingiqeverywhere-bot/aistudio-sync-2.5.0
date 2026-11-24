@@ -12,6 +12,38 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+fun sanitizeMapsApiKey(rawValue: String, varName: String): String {
+  val trimmed = rawValue.trim()
+  if (trimmed.isBlank()) return ""
+  val upper = trimmed.uppercase()
+  val isPlaceholder = listOf(
+    "YOUR_", "PLACEHOLDER", "REPLACE_ME", "CHANGEME", "DEFAULT_VALUE", "DUMMY", "TODO", "MOCK_"
+  ).any { upper.contains(it) }
+  if (trimmed.startsWith("http://", ignoreCase = true) ||
+    trimmed.startsWith("https://", ignoreCase = true) ||
+    trimmed.any { it.isWhitespace() || it.isISOControl() } ||
+    trimmed.contains("\"") ||
+    trimmed.contains("\\") ||
+    isPlaceholder
+  ) {
+    println("WARNING: Ignored invalid $varName value (URL, malformed, or placeholder string).")
+    return ""
+  }
+  return trimmed
+}
+
+fun resolveExternalMapsKey(vararg names: String): String {
+  for (name in names) {
+    val raw = (project.findProperty(name) as? String ?: System.getenv(name) ?: "").trim()
+    val sanitized = sanitizeMapsApiKey(raw, name)
+    if (sanitized.isNotBlank()) return sanitized
+  }
+  return ""
+}
+
+val debugMapsApiKey = resolveExternalMapsKey("GOOGLE_MAPS_API_KEY_DEBUG", "GOOGLE_MAPS_API_KEY")
+val releaseMapsApiKey = resolveExternalMapsKey("GOOGLE_MAPS_API_KEY_RELEASE", "GOOGLE_MAPS_API_KEY")
+
 android {
   namespace = "com.example"
   compileSdk = 36
@@ -84,20 +116,8 @@ android {
     }
 
     buildConfigField("String", "RAZORPAY_KEY_ID", "\"\"")
-    val rawMapsApiKey = (project.findProperty("GOOGLE_MAPS_API_KEY") as? String
-      ?: System.getenv("GOOGLE_MAPS_API_KEY")
-      ?: "").trim()
-    val mapsApiKey = if (rawMapsApiKey.startsWith("http://", ignoreCase = true) ||
-      rawMapsApiKey.startsWith("https://", ignoreCase = true) ||
-      rawMapsApiKey.any { it.isWhitespace() || it.isISOControl() }
-    ) {
-      println("WARNING: Ignored invalid GOOGLE_MAPS_API_KEY value that looks like a URL or malformed string.")
-      ""
-    } else {
-      rawMapsApiKey
-    }
-    buildConfigField("String", "GOOGLE_MAPS_API_KEY", "\"$mapsApiKey\"")
-    manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = mapsApiKey
+    buildConfigField("String", "GOOGLE_MAPS_API_KEY", "\"\"")
+    manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = ""
 
     val rawCldCloudName = (project.findProperty("CLOUDINARY_CLOUD_NAME") as? String
       ?: System.getenv("CLOUDINARY_CLOUD_NAME")
@@ -204,6 +224,8 @@ android {
       isMinifyEnabled = false
       isShrinkResources = false
       buildConfigField("String", "APP_ENVIRONMENT", "\"PRODUCTION\"")
+      buildConfigField("String", "GOOGLE_MAPS_API_KEY", "\"$releaseMapsApiKey\"")
+      manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = releaseMapsApiKey
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -214,6 +236,8 @@ android {
         ?: System.getenv("APP_ENVIRONMENT")
         ?: "PRODUCTION").trim().uppercase()
       buildConfigField("String", "APP_ENVIRONMENT", "\"$debugEnv\"")
+      buildConfigField("String", "GOOGLE_MAPS_API_KEY", "\"$debugMapsApiKey\"")
+      manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = debugMapsApiKey
       signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
@@ -255,6 +279,8 @@ secrets {
   ignoreList.addAll(listOf(
     "FIREBASE_APPCHECK_DEBUG_TOKEN",
     "GOOGLE_MAPS_API_KEY",
+    "GOOGLE_MAPS_API_KEY_DEBUG",
+    "GOOGLE_MAPS_API_KEY_RELEASE",
     "RAZORPAY_KEY_ID",
     "RAZORPAY_KEY_SECRET",
     "CLOUDINARY_API_KEY",
@@ -323,6 +349,7 @@ dependencies {
   // implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
+  implementation(libs.firebase.messaging)
   // implementation(libs.firebase.storage)
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
@@ -337,6 +364,7 @@ dependencies {
   implementation(libs.play.services.maps)
   implementation(libs.maps.compose)
   implementation(libs.play.services.location)
+  implementation(libs.razorpay.checkout)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
@@ -353,4 +381,60 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   // "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+val enableGoogleMapsRelease = (
+  (project.findProperty("ENABLE_GOOGLE_MAPS_RELEASE") as? String)
+    ?: System.getenv("ENABLE_GOOGLE_MAPS_RELEASE")
+    ?: "false"
+).trim().equals("true", ignoreCase = true)
+
+// Fail-fast release guard (DIR-03):
+// - Deferred by default while Google Maps is scheduled for a future release (ENABLE_GOOGLE_MAPS_RELEASE != true).
+// - When explicitly enabled via -PENABLE_GOOGLE_MAPS_RELEASE=true or ENABLE_GOOGLE_MAPS_RELEASE=true,
+//   strictly blocks blank or malformed Google Maps API keys from shipping in Release APK/AAB builds.
+abstract class VerifyReleaseMapsApiKeyTask : DefaultTask() {
+  @get:Input
+  abstract val mapsReleaseEnabled: Property<Boolean>
+
+  @get:Input
+  abstract val apiKeyValidFormat: Property<Boolean>
+
+  @get:Input
+  abstract val apiKeyLength: Property<Int>
+
+  @TaskAction
+  fun verify() {
+    if (!mapsReleaseEnabled.get()) {
+      println(
+        "SKIPPED: Google Maps release key validation deferred (ENABLE_GOOGLE_MAPS_RELEASE != true). " +
+          "Maps SDK and UI remain preserved for a future release."
+      )
+      return
+    }
+    if (!apiKeyValidFormat.get()) {
+      throw GradleException(
+        "RELEASE BLOCKED: Missing or invalid Google Maps API key for release build while ENABLE_GOOGLE_MAPS_RELEASE=true. " +
+          "Blank-key release builds are not permitted when Google Maps release validation is enabled. " +
+          "Supply an externally managed Google Maps Android API key restricted to package 'com.roamingiq.app.next' " +
+          "and the release signing certificate SHA-1 fingerprint via -PGOOGLE_MAPS_API_KEY_RELEASE=<key> " +
+          "(or GOOGLE_MAPS_API_KEY_RELEASE / GOOGLE_MAPS_API_KEY env var). Do NOT commit API keys to source control."
+      )
+    }
+    println("VERIFIED: External release Google Maps API key format present (length=${apiKeyLength.get()}).")
+  }
+}
+
+val verifyReleaseMapsApiKey by tasks.registering(VerifyReleaseMapsApiKeyTask::class) {
+  group = "verification"
+  description = "Verifies that an externally supplied Google Maps Android API key is provided when ENABLE_GOOGLE_MAPS_RELEASE=true."
+  mapsReleaseEnabled.set(enableGoogleMapsRelease)
+  apiKeyValidFormat.set(releaseMapsApiKey.startsWith("AIza") && releaseMapsApiKey.length >= 30)
+  apiKeyLength.set(releaseMapsApiKey.length)
+}
+
+tasks.matching {
+  it.name in setOf("processReleaseMainManifest", "generateReleaseBuildConfig", "assembleRelease", "bundleRelease")
+}.configureEach {
+  dependsOn(verifyReleaseMapsApiKey)
 }

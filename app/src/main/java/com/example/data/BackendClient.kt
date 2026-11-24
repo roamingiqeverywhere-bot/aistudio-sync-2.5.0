@@ -364,6 +364,52 @@ data class BackendFinancialLedgerListResponse(
     val entries: List<BackendFinancialLedgerEntryDto> = emptyList()
 )
 
+// Razorpay Authoritative Checkout DTOs (Client NEVER sends or trusts final payment amount)
+data class BackendRazorpayCredentialsStatusResponse(
+    val gateway: String = "Razorpay",
+    val merchant_configured: Boolean = false,
+    val key_id_present: Boolean = false,
+    val key_secret_present: Boolean = false,
+    val supported_methods: List<String> = emptyList(),
+    val mode: String = "TEST_SIMULATION",
+    val notice: String = ""
+)
+
+data class BackendRazorpayCreateOrderRequest(
+    val booking_id: String,
+    val currency: String = "INR"
+)
+
+data class BackendRazorpayCreateOrderResponse(
+    val status: String = "",
+    val mode: String = "",
+    val order_id: String = "",
+    val amount_inr: Int = 0,
+    val amount_paise: Int = 0,
+    val currency: String = "INR",
+    val key_id: String = "",
+    val booking_id: String = "",
+    val notice: String? = null
+)
+
+data class BackendRazorpayVerifyRequest(
+    val booking_id: String,
+    val razorpay_order_id: String,
+    val razorpay_payment_id: String,
+    val razorpay_signature: String
+)
+
+data class BackendRazorpayVerifyResponse(
+    val status: String = "",
+    val booking_id: String = "",
+    val order_id: String = "",
+    val payment_id: String = "",
+    val booking_status: String = "",
+    val mode: String = "",
+    val category: String = "",
+    val duplicate_prevented: Boolean = false
+)
+
 // ==========================================
 // MEDIA REGISTRY DTOs
 // ==========================================
@@ -1927,6 +1973,22 @@ interface RoamingAuthoritativeApi {
         @Header("Authorization") token: String
     ): BackendFinancialLedgerListResponse
 
+    // Razorpay Authoritative Order Creation & Verification
+    @GET("api/v1/payments/credentials-status")
+    suspend fun getRazorpayCredentialsStatus(): BackendRazorpayCredentialsStatusResponse
+
+    @POST("api/v1/payments/create-order")
+    suspend fun createRazorpayOrder(
+        @Header("Authorization") token: String,
+        @Body request: BackendRazorpayCreateOrderRequest
+    ): BackendRazorpayCreateOrderResponse
+
+    @POST("api/v1/payments/verify")
+    suspend fun verifyRazorpayPayment(
+        @Header("Authorization") token: String,
+        @Body request: BackendRazorpayVerifyRequest
+    ): BackendRazorpayVerifyResponse
+
     // Trips, AI Planner & Saved Itineraries
     @POST("api/v1/trips/requests")
     suspend fun createTripRequest(
@@ -2600,7 +2662,245 @@ interface RoamingAuthoritativeApi {
     suspend fun getOperatorReports(
         @Header("Authorization") token: String
     ): BackendOperatorReportsResponse
+
+    // Push Notification FCM Token Lifecycle
+    @POST("api/v1/notifications/register-token")
+    suspend fun registerNotificationToken(
+        @Header("Authorization") token: String,
+        @Body request: BackendRegisterFcmTokenRequest
+    ): BackendGenericStatusResponse
+
+    @POST("api/v1/notifications/refresh-token")
+    suspend fun refreshNotificationToken(
+        @Header("Authorization") token: String,
+        @Body request: BackendRegisterFcmTokenRequest
+    ): BackendGenericStatusResponse
+
+    @POST("api/v1/notifications/unregister-token")
+    suspend fun unregisterNotificationToken(
+        @Header("Authorization") token: String,
+        @Body request: BackendUnregisterFcmTokenRequest
+    ): BackendGenericStatusResponse
+
+    @GET("api/v1/notifications/devices")
+    suspend fun listNotificationDevices(
+        @Header("Authorization") token: String
+    ): BackendFcmDevicesListResponse
+
+    // Private Operational Storage (Firebase Storage via FastAPI JWT + RBAC)
+    @GET("api/v1/storage/status")
+    suspend fun getPrivateStorageStatus(
+        @Header("Authorization") token: String
+    ): BackendPrivateStorageStatusResponse
+
+    @Multipart
+    @POST("api/v1/storage/upload")
+    suspend fun uploadPrivateDocument(
+        @Header("Authorization") token: String,
+        @Part file: MultipartBody.Part,
+        @Part("category") category: RequestBody,
+        @Part("booking_id") bookingId: RequestBody? = null,
+        @Part("support_thread_id") supportThreadId: RequestBody? = null,
+        @Part("operator_id") operatorId: RequestBody? = null
+    ): BackendPrivateStorageUploadResponse
+
+    @GET("api/v1/storage/files")
+    suspend fun listPrivateDocuments(
+        @Header("Authorization") token: String,
+        @Query("category") category: String? = null,
+        @Query("booking_id") bookingId: String? = null,
+        @Query("support_thread_id") supportThreadId: String? = null,
+        @Query("limit") limit: Int = 50
+    ): BackendPrivateStorageListResponse
+
+    @GET("api/v1/storage/files/{file_id}")
+    suspend fun getPrivateDocumentMetadata(
+        @Header("Authorization") token: String,
+        @Path("file_id") fileId: String
+    ): BackendPrivateStorageUploadResponse
+
+    @GET("api/v1/storage/files/{file_id}/download-url")
+    suspend fun getPrivateDocumentDownloadUrl(
+        @Header("Authorization") token: String,
+        @Path("file_id") fileId: String,
+        @Query("expires_in") expiresIn: Int? = null
+    ): BackendPrivateStorageDownloadUrlResponse
+
+    @DELETE("api/v1/storage/files/{file_id}")
+    suspend fun deletePrivateDocument(
+        @Header("Authorization") token: String,
+        @Path("file_id") fileId: String
+    ): BackendGenericStatusResponse
+
+    // Direct APK Distribution Metadata
+    @GET("api/v1/app/apk-metadata")
+    suspend fun getApkDistributionMetadata(): BackendApkMetadataResponse
+
+    // Authoritative Refunds Lifecycle
+    @POST("api/v1/payments/refunds/request")
+    suspend fun requestRefund(
+        @Header("Authorization") token: String,
+        @Body request: BackendRefundRequestPayload
+    ): BackendRefundActionResponse
+
+    @GET("api/v1/payments/refunds")
+    suspend fun listRefunds(
+        @Header("Authorization") token: String,
+        @Query("status") status: String? = null
+    ): BackendRefundsListResponse
+
+    @POST("api/v1/payments/refunds/{refund_id}/process")
+    suspend fun processRefund(
+        @Header("Authorization") token: String,
+        @Path("refund_id") refundId: String,
+        @Body request: BackendRefundProcessPayload
+    ): BackendRefundActionResponse
 }
+
+data class BackendRegisterFcmTokenRequest(
+    val user_id: String,
+    val fcm_token: String,
+    val device_type: String = "ANDROID",
+    val device_id: String? = null
+)
+
+data class BackendUnregisterFcmTokenRequest(
+    val user_id: String,
+    val fcm_token: String? = null,
+    val device_id: String? = null
+)
+
+data class BackendFcmDeviceDto(
+    val id: String = "",
+    val device_id: String = "",
+    val device_type: String = "ANDROID",
+    val platform: String = "ANDROID",
+    val token_fingerprint: String = "",
+    val is_active: Boolean = true,
+    val updated_at: Double = 0.0
+)
+
+data class BackendFcmDevicesListResponse(
+    val status: String = "",
+    val user_id: String = "",
+    val devices: List<BackendFcmDeviceDto> = emptyList(),
+    val count: Int = 0
+)
+
+data class BackendPrivateStorageFileDto(
+    val id: String = "",
+    val object_path: String = "",
+    val bucket: String = "",
+    val category: String = "",
+    val owner_user_id: String = "",
+    val operator_id: String = "",
+    val booking_id: String = "",
+    val support_thread_id: String = "",
+    val filename: String = "",
+    val content_type: String = "",
+    val size_bytes: Int = 0,
+    val sha256: String = "",
+    val storage_provider: String = "FIREBASE_STORAGE",
+    val visibility: String = "PRIVATE",
+    val created_at: Double = 0.0
+)
+
+data class BackendPrivateStorageStatusDto(
+    val provider: String = "FIREBASE_STORAGE",
+    val bucket: String = "",
+    val configured: Boolean = false,
+    val public_media_provider: String = "CLOUDINARY",
+    val signed_url_ttl_seconds: Int = 300,
+    val max_file_bytes: Int = 15728640
+)
+
+data class BackendPrivateStorageStatusResponse(
+    val status: String = "",
+    val storage: BackendPrivateStorageStatusDto? = null
+)
+
+data class BackendPrivateStorageUploadResponse(
+    val status: String = "",
+    val file: BackendPrivateStorageFileDto? = null
+)
+
+data class BackendPrivateStorageListResponse(
+    val status: String = "",
+    val files: List<BackendPrivateStorageFileDto> = emptyList(),
+    val count: Int = 0
+)
+
+data class BackendPrivateStorageDownloadUrlResponse(
+    val status: String = "",
+    val file_id: String = "",
+    val filename: String = "",
+    val content_type: String = "",
+    val size_bytes: Int = 0,
+    val visibility: String = "PRIVATE",
+    val delivery_mode: String = "",
+    val download_url: String = "",
+    val expires_in_seconds: Int = 300,
+    val expires_at: Double = 0.0
+)
+
+data class BackendApkMetadataResponse(
+    val package_name: String = "",
+    val version_name: String = "",
+    val version_code: Int = 0,
+    val release_ready: Boolean = false,
+    val signing_status: String = "",
+    val build_type: String = "",
+    val found: Boolean = false,
+    val size_bytes: Long = 0L,
+    val size_text: String = "",
+    val sha256: String = "",
+    val download_url: String? = null,
+    val debug_download_url: String? = null
+)
+
+data class BackendRefundRequestPayload(
+    val booking_id: String,
+    val reason: String,
+    val amount_inr: Int? = null
+)
+
+data class BackendRefundProcessPayload(
+    val decision: String,
+    val gateway_refund_id: String? = null,
+    val admin_notes: String? = null
+)
+
+data class BackendRefundDto(
+    val id: String = "",
+    val booking_id: String = "",
+    val user_id: String = "",
+    val payment_transaction_id: String = "",
+    val payment_method: String = "",
+    val amount_inr: Int = 0,
+    val reason: String = "",
+    val status: String = "",
+    val gateway_refund_id: String = "",
+    val requested_by: String = "",
+    val processed_by: String = "",
+    val admin_notes: String = "",
+    val created_at: Double = 0.0,
+    val updated_at: Double = 0.0,
+    val processed_at: Double? = null
+)
+
+data class BackendRefundsListResponse(
+    val status: String = "",
+    val refunds: List<BackendRefundDto> = emptyList()
+)
+
+data class BackendRefundActionResponse(
+    val status: String = "",
+    val refund_id: String = "",
+    val booking_id: String = "",
+    val booking_status: String = "",
+    val gateway_refund_id: String? = null,
+    val refund: BackendRefundDto? = null
+)
 
 class BackendUnavailableException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
 
@@ -3171,7 +3471,8 @@ object BackendClient {
                 original
             }
             var response = chain.proceed(req)
-            if (response.code in listOf(502, 503, 504)) {
+            val isIdempotentRead = req.method.equals("GET", ignoreCase = true) || req.method.equals("HEAD", ignoreCase = true)
+            if (isIdempotentRead && response.code in listOf(502, 503, 504)) {
                 response.close()
                 try { Thread.sleep(1500) } catch (_: InterruptedException) {}
                 response = chain.proceed(req)

@@ -29,6 +29,8 @@ class FirebaseAuthNeonIntegrationTest {
 
     // Capture received requests for assertion
     private var lastExchangeRequestBody: String? = null
+    private var lastDirectLoginRequestBody: String? = null
+    private var lastDirectRegisterRequestBody: String? = null
     private var lastAdminLoginRequestBody: String? = null
     private var lastOperatorLoginRequestBody: String? = null
 
@@ -43,12 +45,55 @@ class FirebaseAuthNeonIntegrationTest {
         RoamingRepository.logout()
         FirestoreRepository.idTokenOverrideForTesting = null
         lastExchangeRequestBody = null
+        lastDirectLoginRequestBody = null
+        lastDirectRegisterRequestBody = null
         lastAdminLoginRequestBody = null
         lastOperatorLoginRequestBody = null
 
         // Start mock HTTP server for testing backend endpoints
         server = HttpServer.create(InetSocketAddress(0), 0)
         serverPort = server!!.address.port
+
+        server!!.createContext("/api/v1/auth/login") { exchange ->
+            val body = exchange.requestBody.reader(Charsets.UTF_8).readText()
+            lastDirectLoginRequestBody = body
+            val json = JSONObject(body)
+            val email = json.optString("email", "customer@roamingiq.in")
+            val responseJson = """
+            {
+                "token": "fastapi_direct_login_jwt_789",
+                "access_token": "fastapi_direct_login_jwt_789",
+                "token_type": "bearer",
+                "role": "CUSTOMER",
+                "user_id": "neon_usr_direct_12345",
+                "full_name": "Direct FastAPI Customer",
+                "email": "$email",
+                "status": "SUCCESS"
+            }
+            """.trimIndent()
+            respondJson(exchange, 200, responseJson)
+        }
+
+        server!!.createContext("/api/v1/auth/register") { exchange ->
+            val body = exchange.requestBody.reader(Charsets.UTF_8).readText()
+            lastDirectRegisterRequestBody = body
+            val json = JSONObject(body)
+            val email = json.optString("email", "deepak@roamingiq.in")
+            val fullName = json.optString("full_name", "Deepak Patel")
+            val responseJson = """
+            {
+                "token": "fastapi_direct_register_jwt_111",
+                "access_token": "fastapi_direct_register_jwt_111",
+                "token_type": "bearer",
+                "role": "CUSTOMER",
+                "user_id": "neon_usr_reg_54321",
+                "full_name": "$fullName",
+                "email": "$email",
+                "status": "SUCCESS"
+            }
+            """.trimIndent()
+            respondJson(exchange, 200, responseJson)
+        }
 
         server!!.createContext("/api/v1/auth/firebase/exchange") { exchange ->
             val body = exchange.requestBody.reader(Charsets.UTF_8).readText()
@@ -227,9 +272,9 @@ class FirebaseAuthNeonIntegrationTest {
     }
 
     @Test
-    fun `06 loginCustomerBackend seamlessly completes Firebase token exchange when idToken is available`() {
+    fun `06 loginCustomerBackend uses FastAPI directly as sole auth authority even if Firebase is present`() {
         runBlocking {
-            // Provide simulated Firebase ID token via test hook
+            // Even if a Firebase token override is present, DIR-01 requires FastAPI /auth/login directly
             FirestoreRepository.idTokenOverrideForTesting = "mock_firebase_id_token_test_user_789"
 
             val (success, msg) = RoamingRepository.loginCustomerBackend(
@@ -237,19 +282,20 @@ class FirebaseAuthNeonIntegrationTest {
                 password = "SecretPassword#2026"
             )
 
-            assertTrue("Login with Firebase token exchange should succeed: $msg", success)
+            assertTrue("Direct FastAPI login should succeed: $msg", success)
             val sessionToken = AuthSessionStore.getToken()
-            assertNotNull("Session token must be populated", sessionToken)
+            assertEquals("fastapi_direct_login_jwt_789", sessionToken)
             val session = AuthSessionStore.loadSession()
             assertEquals("CUSTOMER", session?.role)
-            assertNotNull("Exchange endpoint should have received request", lastExchangeRequestBody)
-            val reqJson = JSONObject(lastExchangeRequestBody!!)
-            assertEquals("mock_firebase_id_token_test_user_789", reqJson.getString("id_token"))
+            assertNull("Firebase exchange must NOT be called during standard customer login", lastExchangeRequestBody)
+            assertNotNull("Direct FastAPI /auth/login must receive the request", lastDirectLoginRequestBody)
+            val reqJson = JSONObject(lastDirectLoginRequestBody!!)
+            assertEquals("customer@roamingiq.in", reqJson.getString("email"))
         }
     }
 
     @Test
-    fun `07 registerCustomerBackend seamlessly completes Firebase token exchange when idToken is available`() {
+    fun `07 registerCustomerBackend uses FastAPI directly as sole auth authority even if Firebase is present`() {
         runBlocking {
             FirestoreRepository.idTokenOverrideForTesting = "mock_firebase_id_token_reg_111"
 
@@ -260,14 +306,15 @@ class FirebaseAuthNeonIntegrationTest {
                 phone = "+919999988888"
             )
 
-            assertTrue("Registration with Firebase token exchange should succeed: $msg", success)
+            assertTrue("Direct FastAPI registration should succeed: $msg", success)
             val sessionToken = AuthSessionStore.getToken()
-            assertNotNull(sessionToken)
+            assertEquals("fastapi_direct_register_jwt_111", sessionToken)
             val session = AuthSessionStore.loadSession()
             assertEquals("CUSTOMER", session?.role)
-            assertNotNull(lastExchangeRequestBody)
-            val reqJson = JSONObject(lastExchangeRequestBody!!)
-            assertEquals("mock_firebase_id_token_reg_111", reqJson.getString("id_token"))
+            assertNull("Firebase exchange must NOT be called during standard registration", lastExchangeRequestBody)
+            assertNotNull("Direct FastAPI /auth/register must receive the request", lastDirectRegisterRequestBody)
+            val reqJson = JSONObject(lastDirectRegisterRequestBody!!)
+            assertEquals("deepak@roamingiq.in", reqJson.getString("email"))
             assertEquals("Deepak Patel", reqJson.getString("full_name"))
         }
     }

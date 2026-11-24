@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
+    <!-- Android 13+ (API 33+) runtime notification permission for Firebase Cloud Messaging -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Optional location hardware declarations to allow devices without GPS to install -->
     <uses-feature
         android:name="android.hardware.location.gps"
@@ -67,6 +70,20 @@
             </intent-filter>
 
         </activity>
+
+        <!-- Default FCM notification channel for background system-tray messages -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="roamingiq_general" />
+
+        <!-- Firebase Cloud Messaging Service (Phase 2 FCM-02) -->
+        <service
+            android:name=".data.RoamingIqFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <!-- FileProvider for secure CSV & PDF Admin Report sharing (Fixes F2) -->
         <provider

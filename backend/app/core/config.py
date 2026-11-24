@@ -56,6 +56,10 @@ class Settings:
         self.MAX_REQUESTS_PER_MINUTE: int = intval("MAX_REQUESTS_PER_MINUTE", intval("RATE_LIMIT_PER_MINUTE", 60))
         self.max_requests_per_minute: int = self.MAX_REQUESTS_PER_MINUTE
         self.RATE_LIMIT_PER_MINUTE: int = self.MAX_REQUESTS_PER_MINUTE
+        self.CHAT_RATE_LIMIT_PER_MINUTE: int = intval("CHAT_RATE_LIMIT_PER_MINUTE", 20)
+        self.GEMINI_USER_HOURLY_LIMIT: int = intval("GEMINI_USER_HOURLY_LIMIT", 60)
+        self.WEBHOOK_PROCESSING_TIMEOUT_SECONDS: int = intval("WEBHOOK_PROCESSING_TIMEOUT_SECONDS", 120)
+        self.RATE_LIMIT_CLEANUP_INTERVAL_SECONDS: int = intval("RATE_LIMIT_CLEANUP_INTERVAL_SECONDS", 300)
 
         self.MAX_QUERY_CHARS: int = intval("MAX_QUERY_CHARS", 5000)
         self.max_query_chars: int = self.MAX_QUERY_CHARS
@@ -102,15 +106,31 @@ class Settings:
         self.AWS_SECRET_ACCESS_KEY: str = os.getenv("AWS_SECRET_ACCESS_KEY", "")
         self.AWS_REGION: str = os.getenv("AWS_REGION", "ap-south-1")
 
-        # Firebase Push Notifications, Auth Token Verification & Opt-In Firestore Mirror Configuration
+        # Firebase Push Notifications, Private Storage & Opt-In Firestore Mirror Configuration
         self.FIREBASE_PROJECT_ID: str = os.getenv("FIREBASE_PROJECT_ID", "gen-lang-client-0216358619").strip()
+        self.FIREBASE_STORAGE_BUCKET: str = os.getenv(
+            "FIREBASE_STORAGE_BUCKET",
+            "gen-lang-client-0216358619.firebasestorage.app"
+        ).strip()
+        self.FIREBASE_SIGNED_URL_TTL_SECONDS: int = max(60, min(900, intval("FIREBASE_SIGNED_URL_TTL_SECONDS", 300)))
+        self.FCM_TEST_RATE_LIMIT_PER_MINUTE: int = max(1, intval("FCM_TEST_RATE_LIMIT_PER_MINUTE", 10))
         self.FIREBASE_CREDENTIALS_JSON: str = os.getenv("FIREBASE_CREDENTIALS_JSON", "")
-        self.FIREBASE_CREDENTIALS_PATH: str = os.getenv("FIREBASE_CREDENTIALS_PATH", "google-services.json")
+        self.FIREBASE_CREDENTIALS_PATH: str = os.getenv("FIREBASE_CREDENTIALS_PATH", "").strip()
         self.FIRESTORE_DATABASE_ID: str = os.getenv(
             "FIRESTORE_DATABASE_ID",
             "ai-studio-android-remixroa-2ba76e78-01d8-4822-a356-c4f6b7614b40"
         ).strip()
         self.FIRESTORE_MIRROR_ENABLED: bool = os.getenv("FIRESTORE_MIRROR_ENABLED", "false").strip().lower() in ("1", "true", "yes")
+
+        # Controlled Direct APK Release Artifact Paths (gated by verified release signing manifest)
+        self.VERIFIED_RELEASE_APK_PATH: str = os.getenv(
+            "VERIFIED_RELEASE_APK_PATH",
+            "release_dist/verified_apk/RoamingIQ-2.5.0-release.apk"
+        ).strip()
+        self.VERIFIED_RELEASE_APK_MANIFEST: str = os.getenv(
+            "VERIFIED_RELEASE_APK_MANIFEST",
+            "release_dist/verified_apk/release_apk_manifest.json"
+        ).strip()
 
         self.GOOGLE_MAPS_API_KEY: str = os.getenv("GOOGLE_MAPS_API_KEY", "")
         self.google_maps_api_key: str = self.GOOGLE_MAPS_API_KEY

@@ -23,7 +23,7 @@ except ImportError:
             return self.__dict__
 
 from ...core.config import settings
-from ...core.db import connect
+from ...core.db import connect, connect_write_tx, lock_row_clause
 from ...core.auth import (
     HTTPException,
     get_current_user,
@@ -278,31 +278,36 @@ async def update_booking_status(
     if target_status not in VALID_STATUSES:
         raise HTTPException(status_code=422, detail=f"Invalid booking status '{body.status}'")
 
-    with connect() as c:
-        row = c.execute("SELECT * FROM bookings WHERE id=?", (booking_id,)).fetchone()
+    role = current_user.get("role")
+    user_id = current_user.get("user_id")
+    operator_id = current_user.get("operator_id")
+    denied_audit = None
+
+    # 0. No client or manual status endpoint call may mark a booking PAID directly.
+    if target_status == "PAID":
+        log_security_event(
+            "STATUS_UPDATE_DENIED",
+            user_id,
+            role or "UNKNOWN",
+            "FORBIDDEN",
+            f"Caller '{user_id}' ({role}) attempted to set booking '{booking_id}' to PAID via status endpoint",
+            target_resource_id=booking_id,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Clients cannot set booking status to PAID directly. Payment status is updated exclusively by authoritative payment reconciliation.",
+        )
+
+    with connect_write_tx() as c:
+        row = c.execute(
+            f"SELECT * FROM bookings WHERE id=?{lock_row_clause(c)}",
+            (booking_id,),
+        ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Booking record not found")
 
         b = dict(row)
-        role = current_user.get("role")
-        user_id = current_user.get("user_id")
-        operator_id = current_user.get("operator_id")
-
-        # Authorization rules for status changes:
-        # 0. No client or manual status endpoint call may mark a booking PAID directly.
-        if target_status == "PAID":
-            log_security_event(
-                "STATUS_UPDATE_DENIED",
-                user_id,
-                role or "UNKNOWN",
-                "FORBIDDEN",
-                f"Caller '{user_id}' ({role}) attempted to set booking '{booking_id}' to PAID via status endpoint",
-                target_resource_id=booking_id
-            )
-            raise HTTPException(
-                status_code=403,
-                detail="Clients cannot set booking status to PAID directly. Payment status is updated exclusively by authoritative payment reconciliation."
-            )
+        current_status = str(b.get("status") or "").strip().upper()
 
         if role in ("ADMIN", "SUPERADMIN"):
             # Admin can transition operational statuses (excluding direct PAID bypass above)
@@ -310,22 +315,62 @@ async def update_booking_status(
         elif role == "OPERATOR":
             # Operator can only transition bookings assigned to them
             if b["operator_id"] != operator_id:
-                log_security_event("STATUS_UPDATE_DENIED", user_id, "OPERATOR", "FORBIDDEN", f"Operator '{operator_id}' attempted status update on booking '{booking_id}' owned by '{b['operator_id']}'", target_resource_id=booking_id)
-                raise HTTPException(status_code=403, detail="Access denied: Operator is not authorized to update this booking")
-            # Operators can only Accept, Reject, or mark as Confirmed (if not awaiting Direct UPI verification)
-            if target_status not in ("ACCEPTED", "REJECTED", "CONFIRMED"):
+                denied_audit = (
+                    "STATUS_UPDATE_DENIED",
+                    user_id,
+                    "OPERATOR",
+                    "FORBIDDEN",
+                    f"Operator '{operator_id}' attempted status update on booking '{booking_id}' owned by '{b['operator_id']}'",
+                    booking_id,
+                )
+            elif target_status not in ("ACCEPTED", "REJECTED", "CONFIRMED"):
                 raise HTTPException(status_code=403, detail=f"Operators cannot set booking status to '{target_status}'")
-            if target_status == "CONFIRMED" and b.get("status") == "AWAITING_UPI_VERIFICATION":
+            elif target_status == "CONFIRMED" and current_status == "AWAITING_UPI_VERIFICATION":
                 raise HTTPException(status_code=403, detail="Operators cannot confirm a booking awaiting Direct UPI bank reconciliation")
         else:
             # Customer can only cancel their own booking
             if b["user_id"] != user_id:
-                log_security_event("STATUS_UPDATE_DENIED", user_id, "CUSTOMER", "FORBIDDEN", f"User '{user_id}' attempted status update on booking '{booking_id}' owned by '{b['user_id']}'", target_resource_id=booking_id)
-                raise HTTPException(status_code=403, detail="Access denied: You do not own this booking")
-            if target_status not in ("CANCELLED", "REFUND_PENDING"):
+                denied_audit = (
+                    "STATUS_UPDATE_DENIED",
+                    user_id,
+                    "CUSTOMER",
+                    "FORBIDDEN",
+                    f"User '{user_id}' attempted status update on booking '{booking_id}' owned by '{b['user_id']}'",
+                    booking_id,
+                )
+            elif target_status not in ("CANCELLED", "REFUND_PENDING"):
                 raise HTTPException(status_code=403, detail="Customers can only cancel bookings")
 
-        c.execute("UPDATE bookings SET status=? WHERE id=?", (target_status, booking_id))
+        if denied_audit is None:
+            # P1-2 / P1-4: Prevent silent overwrite of settled or refunded bookings under concurrency.
+            if current_status == "REFUNDED" and target_status != "REFUNDED":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Booking is already REFUNDED and cannot transition to another state.",
+                )
+            if target_status == "CANCELLED" and current_status in ("PAID", "CONFIRMED", "REFUND_PENDING", "REFUNDED"):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Booking is already {current_status} and cannot be cancelled directly. Please use the refund workflow.",
+                )
+
+            c.execute("UPDATE bookings SET status=? WHERE id=?", (target_status, booking_id))
+
+    if denied_audit is not None:
+        log_security_event(
+            denied_audit[0],
+            denied_audit[1],
+            denied_audit[2],
+            denied_audit[3],
+            denied_audit[4],
+            target_resource_id=denied_audit[5],
+        )
+        detail = (
+            "Access denied: Operator is not authorized to update this booking"
+            if denied_audit[2] == "OPERATOR"
+            else "Access denied: You do not own this booking"
+        )
+        raise HTTPException(status_code=403, detail=detail)
 
     log_security_event("BOOKING_STATUS_UPDATED", user_id, role, "SUCCESS", f"Booking {booking_id} status changed from {b['status']} to {target_status}", target_resource_id=booking_id)
     

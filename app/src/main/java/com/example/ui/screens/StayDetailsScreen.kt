@@ -942,12 +942,13 @@ fun StayDetailsScreen(
                 Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = PrimaryTeal, modifier = Modifier.size(18.dp))
                 Column {
                   Text("DIRECT UPI OR PAY AT HOTEL", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryTeal)
-                  Text("Online bookings use Direct UPI (Open App & Pay) with Admin credit verification.", fontSize = 11.sp, color = TextSecondary)
+                  Text("Pay instantly via Razorpay (UPI/Cards/NetBanking) or Direct UPI with server verification.", fontSize = 11.sp, color = TextSecondary)
                 }
               }
             }
 
             val paymentOptions = listOf(
+              "Razorpay" to "Instant UPI, Cards & NetBanking (Server-verified)",
               "Direct UPI" to "Open UPI App & Pay directly (Admin verification required)",
               "Pay at Hotel" to "Pay during check-in (Awaiting operator confirmation)"
             )
@@ -1013,6 +1014,7 @@ fun StayDetailsScreen(
               Button(
                 onClick = {
                   val isDirectUpi = selectedPaymentMode == "Direct UPI"
+                  val isRazorpay = selectedPaymentMode == "Razorpay"
                   val roomObj = selectedRoom
                   if (roomObj != null && roomObj.availableCount < roomsQuantity) {
                     Toast.makeText(context, "Inventory error: Room no longer available!", Toast.LENGTH_LONG).show()
@@ -1031,12 +1033,16 @@ fun StayDetailsScreen(
                       subItemId = selectedRoom?.id ?: "r1",
                       guestName = leadGuestName,
                       amountInr = totalPayable,
-                      paymentMode = if (isDirectUpi) "DIRECT_UPI" else selectedPaymentMode,
+                      paymentMode = when {
+                        isRazorpay -> "RAZORPAY"
+                        isDirectUpi -> "DIRECT_UPI"
+                        else -> selectedPaymentMode
+                      },
                       datesSubtitleOverride = "$checkInDate - $checkOutDate ($nights Nights)"
                     )
                     isProcessingBooking = false
                     res.onSuccess { backendRecord ->
-                      if (isDirectUpi && backendRecord.status != "SIMULATED") {
+                      if ((isDirectUpi || isRazorpay) && backendRecord.status != "SIMULATED") {
                         pendingBookingForUpi = backendRecord
                         showDirectUpiModal = true
                       } else {
@@ -1058,7 +1064,11 @@ fun StayDetailsScreen(
                   CircularProgressIndicator(modifier = Modifier.size(20.dp), color = DarkNavyBg)
                 } else {
                   Text(
-                    if (selectedPaymentMode == "Direct UPI") "Pay ₹$totalPayable via Direct UPI" else "Submit Reservation Request",
+                    when (selectedPaymentMode) {
+                      "Razorpay" -> "Pay ₹$totalPayable via Razorpay"
+                      "Direct UPI" -> "Pay ₹$totalPayable via Direct UPI"
+                      else -> "Submit Reservation Request"
+                    },
                     color = DarkNavyBg,
                     fontWeight = FontWeight.Bold
                   )

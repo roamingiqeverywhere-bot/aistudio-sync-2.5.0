@@ -183,7 +183,9 @@ data class Destination(
   val lastVerifiedDate: String = "October 2026",
   var accessType: String = "FREE", // FREE, INDIVIDUAL_PURCHASE, SUBSCRIPTION, PREMIUM, ADMIN_ONLY
   var individualPriceInr: Int = 99,
-  var isPublishedItinerary: Boolean = true
+  var isPublishedItinerary: Boolean = true,
+  val latitude: Double? = null,
+  val longitude: Double? = null
 )
 
 data class PrivateBusRoute(

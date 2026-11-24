@@ -191,6 +191,7 @@ object RoamingRepository {
     }
     AuthSessionStore.init(ctx, activeEnvironment)
     FirestoreRepository.initContext(ctx)
+    FcmNotificationManager.initialize(ctx)
     if (activeEnvironment.allowsPersistentAuth) {
       val stored = AuthSessionStore.loadSession()
       if (stored != null && backendAuthToken.isNullOrBlank()) {
@@ -227,38 +228,17 @@ object RoamingRepository {
 
   private fun startRemoteSyncIfNeeded() {
     if (activeEnvironment == AppEnvironment.DEMO) return
-    if (!FirestoreRepository.isContextInitialized()) return
     if (!remoteSyncStarted.compareAndSet(false, true)) return
     scope.launch {
       try {
-        val remote = FirestoreRepository.fetchBrandingFromFirestore()
-        if (remote != null) {
-          if (remote.loginBackgroundUrl.contains("github") || remote.loginBackgroundUrl.contains("unsplash") || remote.loginBackgroundUrl.contains("diveagar")) {
-            remote.loginBackgroundUrl = ""
-          }
-          if (remote.splashBackgroundUrl.contains("github") || remote.splashBackgroundUrl.contains("unsplash") || remote.splashBackgroundUrl.contains("diveagar")) {
-            remote.splashBackgroundUrl = ""
-          }
-          if (remote.mainLogoUrl.contains("github") || remote.mainLogoUrl.contains("unsplash") || remote.mainLogoUrl.contains("diveagar")) {
-            remote.mainLogoUrl = ""
-          }
-          branding = FirestoreRepository.normalizeBrandingForLatestTheme(remote)
-          _brandingFlow.value = branding.copy()
-          Log.i("RoamingRepository", "Successfully fetched remote branding v${branding.brandingVersion} for ${activeEnvironment.shortBadge}.")
-        }
-
-        val remoteHome = FirestoreRepository.fetchHomeContentFromFirestore()
-        if (remoteHome != null) {
-          homeContent.heroTitle = remoteHome.heroTitle
-          homeContent.heroSubtitle = remoteHome.heroSubtitle
-          homeContent.heroBannerUrl = remoteHome.heroBannerUrl.ifBlank { HomeContentConfig().heroBannerUrl }
-          homeContent.ctaText = remoteHome.ctaText
-          homeContent.seasonalOfferTitle = remoteHome.seasonalOfferTitle
-          homeContent.seasonalOfferSubtitle = remoteHome.seasonalOfferSubtitle
-          _homeContentFlow.value = homeContent.copy()
+        val result = fetchPublicBrandingFromBackend()
+        if (result.isSuccess) {
+          Log.i("RoamingRepository", "Successfully synced authoritative branding v${branding.brandingVersion} from FastAPI for ${activeEnvironment.shortBadge}.")
+        } else {
+          Log.i("RoamingRepository", "Using local bundled branding (backend unavailable: ${result.exceptionOrNull()?.message})")
         }
       } catch (e: Exception) {
-        Log.i("RoamingRepository", "Using local bundled branding/home content (remote offline: ${e.message})")
+        Log.i("RoamingRepository", "Using local bundled branding (backend offline: ${e.message})")
       }
     }
   }
@@ -500,20 +480,15 @@ object RoamingRepository {
 
   private fun syncBookmarksToCloud() {
     if (activeEnvironment == AppEnvironment.DEMO) return
-    val uid = currentSessionUser?.userId ?: "default_user"
-    scope.launch {
-      FirestoreRepository.saveUserBookmarksToFirestore(uid, savedDestinationIds, savedPlaceIds)
-    }
+    // Saved items are persisted authoritatively via FastAPI /api/v1/destinations/saved/toggle
+    // when authenticated; no client-side Firestore write is performed.
   }
 
   fun loadUserBookmarks(userId: String) {
     if (activeEnvironment == AppEnvironment.DEMO) return
+    if (authBearerOrNull() == null) return
     scope.launch {
-      val bookmarks = FirestoreRepository.fetchUserBookmarksFromFirestore(userId)
-      if (bookmarks != null) {
-        savedDestinationIds.addAll(bookmarks.first)
-        savedPlaceIds.addAll(bookmarks.second)
-      }
+      fetchSavedItemsFromBackend()
     }
   }
 
@@ -2497,16 +2472,22 @@ object RoamingRepository {
       profile.displayName = displayName.ifBlank { "Traveler" }
       profile.username = username
       profile.bio = bio
-      if (activeEnvironment != AppEnvironment.DEMO) {
-        scope.launch {
-          FirestoreRepository.saveUserProfileToFirestore(
-            userId = userId,
-            displayName = profile.displayName,
-            username = profile.username,
-            bio = profile.bio,
-            avatarUrl = profile.photoUrl,
-            email = profile.email
-          )
+      val bearer = authBearerOrNull()
+      if (activeEnvironment != AppEnvironment.DEMO && bearer != null) {
+        scope.launch(Dispatchers.IO) {
+          try {
+            val safeAvatar = profile.photoUrl.takeIf { it.startsWith("https://") }
+            BackendClient.getApi(aiEngineSettings.backendUrl).updateMyProfile(
+              token = bearer,
+              request = BackendUpdateProfileRequest(
+                full_name = profile.displayName,
+                bio = profile.bio,
+                avatar_url = safeAvatar
+              )
+            )
+          } catch (e: Exception) {
+            Log.w("RoamingRepository", "FastAPI profile sync failed: ${BackendClient.parseApiError(e)}")
+          }
         }
       }
     }
@@ -2652,6 +2633,9 @@ object RoamingRepository {
     }
     _isBackendAuthenticatedFlow.value =
       activeEnvironment != AppEnvironment.DEMO && token.isNotBlank() && cleanRole != "GUEST"
+    if (_isBackendAuthenticatedFlow.value) {
+      FcmNotificationManager.syncCurrentTokenInBackground()
+    }
   }
 
   @Deprecated("Use activeEnvironment == AppEnvironment.DEMO or isDemoMode")
@@ -2786,23 +2770,10 @@ object RoamingRepository {
         return@withContext Pair(false, "Please enter both email and password.")
       }
       return@withContext try {
-        // 1. Attempt Firebase Authentication + ID token retrieval
-        val (firebaseSuccess, firebaseTokenOrErr) = FirestoreRepository.loginAndGetIdToken(cleanEmail, password)
-        val resp = if (firebaseSuccess && !firebaseTokenOrErr.isNullOrBlank()) {
-          // 2. Exchange verified Firebase ID token for RoamingIQ FastAPI session JWT
-          BackendClient.getApi(aiEngineSettings.backendUrl).exchangeFirebaseToken(
-            BackendFirebaseExchangeRequest(
-              id_token = firebaseTokenOrErr,
-              full_name = FirestoreRepository.getCurrentUserDisplayName() ?: cleanEmail.substringBefore("@")
-            )
-          )
-        } else if (FirestoreRepository.isFirebaseAuthConfigured && FirestoreRepository.idTokenOverrideForTesting == null) {
-          return@withContext Pair(false, firebaseTokenOrErr ?: "Invalid email or password.")
-        } else {
-          // Direct fallback for JVM test harness where Firebase native client is uninitialized
-          BackendClient.getApi(aiEngineSettings.backendUrl)
-            .loginCustomer(BackendLoginRequest(email = cleanEmail, password = password))
-        }
+        // DIR-01: RoamingIQ FastAPI + PostgreSQL is the sole account authentication authority.
+        // Never invoke Firebase Auth before FastAPI login and never fail because Firebase is configured or unavailable.
+        val resp = BackendClient.getApi(aiEngineSettings.backendUrl)
+          .loginCustomer(BackendLoginRequest(email = cleanEmail, password = password))
         val uid = resp.user_id?.takeIf { it.isNotBlank() }
         val tok = resp.token.takeIf { it.isNotBlank() }
         if (uid == null || tok == null) {
@@ -2837,30 +2808,16 @@ object RoamingRepository {
       return@withContext Pair(false, "Please fill in all required registration fields.")
     }
     return@withContext try {
-      // 1. Attempt Firebase user creation + ID token retrieval
-      val (firebaseSuccess, firebaseTokenOrErr) = FirestoreRepository.registerAndGetIdToken(cleanEmail, password, cleanName)
-      val resp = if (firebaseSuccess && !firebaseTokenOrErr.isNullOrBlank()) {
-        // 2. Exchange verified Firebase ID token for RoamingIQ FastAPI session JWT & create Neon profile
-        BackendClient.getApi(aiEngineSettings.backendUrl).exchangeFirebaseToken(
-          BackendFirebaseExchangeRequest(
-            id_token = firebaseTokenOrErr,
-            full_name = cleanName,
-            phone = phone.trim()
-          )
+      // DIR-01: RoamingIQ FastAPI + PostgreSQL is the sole account registration authority.
+      // Never invoke Firebase Auth before FastAPI registration and never fail because Firebase is configured or unavailable.
+      val resp = BackendClient.getApi(aiEngineSettings.backendUrl).registerCustomer(
+        BackendRegisterRequest(
+          email = cleanEmail,
+          password = password,
+          full_name = cleanName,
+          phone = phone.trim()
         )
-      } else if (FirestoreRepository.isFirebaseAuthConfigured && FirestoreRepository.idTokenOverrideForTesting == null) {
-        return@withContext Pair(false, firebaseTokenOrErr ?: "Registration failed.")
-      } else {
-        // Direct fallback for JVM test harness where Firebase native client is uninitialized
-        BackendClient.getApi(aiEngineSettings.backendUrl).registerCustomer(
-          BackendRegisterRequest(
-            email = cleanEmail,
-            password = password,
-            full_name = cleanName,
-            phone = phone.trim()
-          )
-        )
-      }
+      )
       val uid = resp.user_id?.takeIf { it.isNotBlank() }
       val tok = resp.token.takeIf { it.isNotBlank() }
       if (uid == null || tok == null) {
@@ -3049,6 +3006,13 @@ object RoamingRepository {
   }
 
   fun logout() {
+    val prevBearer = authBearerOrNull()
+    val prevUserId = currentSessionUser?.userId?.takeIf { it.isNotBlank() }
+    if (!prevBearer.isNullOrBlank() && !prevUserId.isNullOrBlank() && activeEnvironment != AppEnvironment.DEMO) {
+      FcmNotificationManager.unregisterOnLogoutInBackground(prevBearer, prevUserId)
+    } else {
+      FcmNotificationManager.clearCachedRegistration()
+    }
     backendAuthToken = null
     currentSessionUser = null
     currentSessionRole = "GUEST"
@@ -3797,6 +3761,227 @@ object RoamingRepository {
     } catch (e: Exception) {
       handleAuthHttpFailure(e, expireOnForbidden = false)
       Result.failure(Exception(BackendClient.parseApiError(e), e))
+    }
+  }
+
+  private val razorpayInFlightLock = Any()
+  private val inFlightRazorpayOrderBookings = mutableSetOf<String>()
+  private val inFlightRazorpayVerifyKeys = mutableSetOf<String>()
+
+  suspend fun fetchRazorpayCredentialsStatus(): Result<BackendRazorpayCredentialsStatusResponse> =
+    kotlinx.coroutines.withContext(Dispatchers.IO) {
+      if (activeEnvironment == AppEnvironment.DEMO) {
+        return@withContext Result.success(
+          BackendRazorpayCredentialsStatusResponse(
+            gateway = "Razorpay",
+            merchant_configured = false,
+            mode = "DEMO_DISABLED",
+            notice = "Demo Mode: Real payment processing is disabled."
+          )
+        )
+      }
+      return@withContext try {
+        val resp = BackendClient.getApi(aiEngineSettings.backendUrl).getRazorpayCredentialsStatus()
+        Result.success(resp)
+      } catch (e: Exception) {
+        Result.failure(Exception(BackendClient.parseApiError(e), e))
+      }
+    }
+
+  /**
+   * Creates an authoritative Razorpay payment order via POST /api/v1/payments/create-order.
+   * NEVER sends or calculates the payment amount on the Android client — amount_inr,
+   * amount_paise, currency, order_id, and key_id are strictly derived by the backend.
+   */
+  suspend fun createRazorpayOrderWithBackend(
+    bookingId: String
+  ): Result<BackendRazorpayCreateOrderResponse> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    if (activeEnvironment == AppEnvironment.DEMO) {
+      return@withContext Result.failure(
+        IllegalStateException("Demo Mode: Real Razorpay payment orders are disabled.")
+      )
+    }
+    val bearer = authBearerOrNull()
+      ?: return@withContext Result.failure(
+        IllegalStateException("Authentication required to create a Razorpay payment order.")
+      )
+    val cleanBookingId = bookingId.trim()
+    if (cleanBookingId.isBlank()) {
+      return@withContext Result.failure(IllegalArgumentException("booking_id is required."))
+    }
+
+    val localBooking = synchronized(this@RoamingRepository) {
+      bookings.find { it.bookingId == cleanBookingId }
+    }
+    if (localBooking != null) {
+      val localStatus = localBooking.status.trim().uppercase()
+      if (localStatus in setOf("PAID", "CONFIRMED", "CANCELLED", "REFUNDED", "REFUND_PENDING", "REJECTED", "AWAITING_UPI_VERIFICATION")) {
+        return@withContext Result.failure(
+          IllegalStateException("Booking '$cleanBookingId' cannot accept a Razorpay payment order in state '$localStatus'.")
+        )
+      }
+    }
+
+    synchronized(razorpayInFlightLock) {
+      if (!inFlightRazorpayOrderBookings.add(cleanBookingId)) {
+        return@withContext Result.failure(
+          IllegalStateException("A Razorpay order request is already in flight for booking '$cleanBookingId'.")
+        )
+      }
+    }
+
+    return@withContext try {
+      val resp = BackendClient.getApi(aiEngineSettings.backendUrl).createRazorpayOrder(
+        token = bearer,
+        request = BackendRazorpayCreateOrderRequest(
+          booking_id = cleanBookingId,
+          currency = "INR"
+        )
+      )
+      val orderId = resp.order_id.trim()
+      val currency = resp.currency.trim().uppercase()
+      val serverBookingId = resp.booking_id.trim()
+
+      if (orderId.isBlank()) {
+        return@withContext Result.failure(IllegalStateException("Backend returned an empty Razorpay order ID."))
+      }
+      if (serverBookingId.isNotBlank() && serverBookingId != cleanBookingId) {
+        return@withContext Result.failure(
+          IllegalStateException("Backend order booking mismatch: expected '$cleanBookingId', got '$serverBookingId'.")
+        )
+      }
+      if (currency != "INR") {
+        return@withContext Result.failure(
+          IllegalStateException("Unsupported currency returned by server: '$currency' (expected INR).")
+        )
+      }
+      if (resp.amount_inr <= 0 || resp.amount_paise <= 0 || resp.amount_paise != resp.amount_inr * 100) {
+        return@withContext Result.failure(
+          IllegalStateException("Invalid authoritative amount returned by backend (amount_inr=${resp.amount_inr}, amount_paise=${resp.amount_paise}).")
+        )
+      }
+
+      // Sync authoritative server booking amount into local cache without altering PAID state
+      synchronized(this@RoamingRepository) {
+        bookings.find { it.bookingId == cleanBookingId }?.let { bk ->
+          if (bk.amountPaidInr != resp.amount_inr) {
+            bk.amountPaidInr = resp.amount_inr
+            _bookingsFlow.value = bookings.toList()
+          }
+        }
+      }
+      Result.success(resp)
+    } catch (e: Exception) {
+      handleAuthHttpFailure(e, expireOnForbidden = false)
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
+    } finally {
+      synchronized(razorpayInFlightLock) {
+        inFlightRazorpayOrderBookings.remove(cleanBookingId)
+      }
+    }
+  }
+
+  /**
+   * Sends Razorpay SDK payment identifiers + HMAC signature to authoritative backend
+   * POST /api/v1/payments/verify. Local booking state is updated to PAID ONLY when
+   * backend verification succeeds and confirms PAID/CONFIRMED status.
+   */
+  suspend fun verifyRazorpayPaymentWithBackend(
+    bookingId: String,
+    orderId: String,
+    paymentId: String,
+    signature: String
+  ): Result<BackendRazorpayVerifyResponse> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    if (activeEnvironment == AppEnvironment.DEMO) {
+      return@withContext Result.failure(
+        IllegalStateException("Demo Mode: Real Razorpay payment verification is disabled.")
+      )
+    }
+    val bearer = authBearerOrNull()
+      ?: return@withContext Result.failure(
+        IllegalStateException("Authentication required to verify Razorpay payment.")
+      )
+    val cleanBookingId = bookingId.trim()
+    val cleanOrderId = orderId.trim()
+    val cleanPaymentId = paymentId.trim()
+    val cleanSignature = signature.trim()
+
+    if (cleanBookingId.isBlank() || cleanOrderId.isBlank() || cleanPaymentId.isBlank() || cleanSignature.isBlank()) {
+      return@withContext Result.failure(
+        IllegalArgumentException("booking_id, razorpay_order_id, razorpay_payment_id, and razorpay_signature are all required.")
+      )
+    }
+
+    val dedupeKey = "$cleanBookingId|$cleanOrderId|$cleanPaymentId"
+    synchronized(razorpayInFlightLock) {
+      if (!inFlightRazorpayVerifyKeys.add(dedupeKey)) {
+        return@withContext Result.failure(
+          IllegalStateException("Payment verification for '$cleanPaymentId' is already in progress.")
+        )
+      }
+    }
+
+    return@withContext try {
+      val resp = BackendClient.getApi(aiEngineSettings.backendUrl).verifyRazorpayPayment(
+        token = bearer,
+        request = BackendRazorpayVerifyRequest(
+          booking_id = cleanBookingId,
+          razorpay_order_id = cleanOrderId,
+          razorpay_payment_id = cleanPaymentId,
+          razorpay_signature = cleanSignature
+        )
+      )
+
+      val serverStatus = resp.booking_status.trim().uppercase()
+      if (!resp.status.equals("success", ignoreCase = true) || serverStatus !in setOf("PAID", "CONFIRMED")) {
+        return@withContext Result.failure(
+          IllegalStateException("Server did not confirm payment settlement (status=${resp.status}, booking_status=${resp.booking_status}).")
+        )
+      }
+      if (resp.booking_id.isNotBlank() && resp.booking_id.trim() != cleanBookingId) {
+        return@withContext Result.failure(
+          IllegalStateException("Verification booking ID mismatch.")
+        )
+      }
+
+      synchronized(this@RoamingRepository) {
+        val bkIdx = bookings.indexOfFirst { it.bookingId == cleanBookingId }
+        if (bkIdx >= 0) {
+          val bk = bookings[bkIdx]
+          val updated = bk.copy(
+            status = serverStatus,
+            paymentMode = "RAZORPAY",
+            referenceNumber = resp.payment_id.ifBlank { cleanPaymentId },
+            adminNotes = "Verified via Razorpay (${resp.order_id.ifBlank { cleanOrderId }})"
+          )
+          bookings[bkIdx] = updated
+          if (updated.category.equals("ITINERARY", ignoreCase = true) && updated.itemId.isNotBlank()) {
+            val uid = updated.userId.ifBlank { currentSessionUser?.userId ?: "" }
+            if (itineraryAccessEntitlements.none { it.userId == uid && it.itineraryId == updated.itemId && it.accessType == "INDIVIDUAL_PURCHASE" }) {
+              itineraryAccessEntitlements.add(
+                ItineraryAccessEntitlement(
+                  id = "ENT-ITIN-${updated.bookingId}",
+                  userId = uid,
+                  itineraryId = updated.itemId,
+                  accessType = "INDIVIDUAL_PURCHASE",
+                  grantedAt = "2026-11-22",
+                  notes = "Verified via Razorpay (${resp.payment_id.ifBlank { cleanPaymentId }})"
+                )
+              )
+              _itineraryAccessEntitlementsFlow.value = itineraryAccessEntitlements.toList()
+            }
+          }
+          _bookingsFlow.value = bookings.toList()
+        }
+      }
+      Result.success(resp)
+    } catch (e: Exception) {
+      handleAuthHttpFailure(e, expireOnForbidden = false)
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
+    } finally {
+      synchronized(razorpayInFlightLock) {
+        inFlightRazorpayVerifyKeys.remove(dedupeKey)
+      }
     }
   }
 
@@ -5420,17 +5605,8 @@ object RoamingRepository {
       }
       Result.success(mapped)
     } catch (e: Exception) {
-      val firestorePosts = try { FirestoreRepository.fetchCommunityPostsFromFirestore() } catch (_: Exception) { emptyList() }
-      if (firestorePosts.isNotEmpty()) {
-        synchronized(this@RoamingRepository) {
-          posts.clear()
-          posts.addAll(firestorePosts)
-          _postsFlow.value = posts.toList()
-        }
-        Result.success(firestorePosts)
-      } else {
-        Result.success(posts.toList())
-      }
+      handleAuthHttpFailure(e, expireOnForbidden = false)
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
     }
   }
 
@@ -5487,37 +5663,8 @@ object RoamingRepository {
       }
       Result.success(created)
     } catch (e: Exception) {
-      val code = BackendClient.extractHttpErrorCode(e)
       handleAuthHttpFailure(e, expireOnForbidden = false)
-      if (code == 401 || code == 403) {
-        return@withContext Result.failure(Exception(BackendClient.parseApiError(e), e))
-      }
-      val user = currentSessionUser
-      val created = SocialPost(
-        id = "post_${System.currentTimeMillis()}",
-        authorName = user?.displayName ?: "Traveler",
-        authorHandle = user?.username ?: "@traveler",
-        authorAvatar = user?.photoUrl ?: "",
-        destinationTag = destinationTag ?: "India",
-        caption = caption.trim(),
-        imageUrl = mediaUrls.firstOrNull() ?: "",
-        likesCount = 0,
-        commentsCount = 0,
-        timestamp = "Just now",
-        isVerifiedTraveller = user != null && bookings.any { it.userId == user.userId },
-        postType = postType,
-        mediaUrls = mediaUrls,
-        packageTagId = packageTagId ?: "",
-        packageTagTitle = packageTagTitle ?: "",
-        hashtags = hashtags,
-        authorId = user?.userId ?: ""
-      )
-      FirestoreRepository.saveCommunityPostToFirestore(created)
-      synchronized(this@RoamingRepository) {
-        posts.add(0, created)
-        _postsFlow.value = posts.toList()
-      }
-      Result.success(created)
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
     }
   }
 
@@ -6321,30 +6468,37 @@ object RoamingRepository {
       val dtos = BackendClient.getApi(aiEngineSettings.backendUrl).listDestinations(category, search)
       val mapped = dtos.map { dto ->
         val existing = destinations.find { it.id.equals(dto.id, ignoreCase = true) || it.name.equals(dto.name, ignoreCase = true) }
+        val resolvedCover = dto.cover_image_url?.takeIf { it.isNotBlank() }
+          ?: dto.hero_image_url?.takeIf { it.isNotBlank() }
+        val resolvedBestSeasons = dto.best_seasons.ifBlank { dto.best_time_to_visit }
+        val resolvedCategory = dto.category.ifBlank { dto.categories.firstOrNull().orEmpty() }
         existing?.copy(
           id = dto.id.ifBlank { existing.id },
           name = dto.name.ifBlank { existing.name },
           state = dto.state.ifBlank { existing.state },
           tagline = dto.tagline.ifBlank { existing.tagline },
-          description = dto.description.ifBlank { existing.description },
-          bestTimeToVisit = dto.best_time_to_visit.ifBlank { existing.bestTimeToVisit },
-          imageUrl = dto.hero_image_url?.takeIf { it.isNotBlank() } ?: existing.imageUrl,
+          description = dto.description.ifBlank { dto.overview.ifBlank { existing.description } },
+          bestTimeToVisit = resolvedBestSeasons.ifBlank { existing.bestTimeToVisit },
+          imageUrl = resolvedCover ?: existing.imageUrl,
           sampleBudgetPerDay = if (dto.budget_per_day_inr > 0) dto.budget_per_day_inr.toInt() else existing.sampleBudgetPerDay,
-          category = dto.category.ifBlank { existing.category },
-          rating = if (dto.rating > 0) dto.rating.toFloat() else existing.rating
+          category = resolvedCategory.ifBlank { existing.category },
+          rating = if (dto.rating > 0) dto.rating.toFloat() else existing.rating,
+          latitude = dto.latitude ?: existing.latitude,
+          longitude = dto.longitude ?: existing.longitude
         ) ?: Destination(
           id = dto.id,
           name = dto.name,
           state = dto.state.ifBlank { "India" },
           tagline = dto.tagline.ifBlank { "Explore Scenic Beauty & Local Culture" },
-          description = dto.description,
-          bestTimeToVisit = dto.best_time_to_visit.ifBlank { "Oct - Mar" },
-          imageUrl = (dto.cover_image_url?.takeIf { it.isNotBlank() } ?: dto.hero_image_url?.takeIf { it.isNotBlank() })
-            ?: existing?.imageUrl.orEmpty(),
+          description = dto.description.ifBlank { dto.overview },
+          bestTimeToVisit = resolvedBestSeasons.ifBlank { "Oct - Mar" },
+          imageUrl = resolvedCover ?: existing?.imageUrl.orEmpty(),
           attractions = dto.top_attractions.ifEmpty { dto.highlights.ifEmpty { dto.popular_for } },
           sampleBudgetPerDay = if (dto.budget_per_day_inr > 0) dto.budget_per_day_inr.toInt() else 2500,
-          category = dto.category.ifBlank { dto.categories.firstOrNull().orEmpty().ifBlank { "Explore" } },
-          rating = if (dto.rating > 0) dto.rating.toFloat() else 4.6f
+          category = resolvedCategory.ifBlank { "Explore" },
+          rating = if (dto.rating > 0) dto.rating.toFloat() else 4.6f,
+          latitude = dto.latitude,
+          longitude = dto.longitude
         )
       }
       synchronized(this@RoamingRepository) {
@@ -6385,6 +6539,9 @@ object RoamingRepository {
           "budget_per_day_inr" to dest.sampleBudgetPerDay.toDouble(),
           "rating" to dest.rating.toDouble(),
           "hero_image_url" to dest.imageUrl,
+          "cover_image_url" to dest.imageUrl,
+          "latitude" to dest.latitude,
+          "longitude" to dest.longitude,
           "top_attractions" to dest.attractions,
           "popular_for" to dest.attractions
         )
@@ -7839,6 +7996,233 @@ object RoamingRepository {
         Result.failure(Exception(BackendClient.parseApiError(e), e))
       }
     }
+
+  suspend fun registerFcmTokenWithBackend(
+    fcmToken: String,
+    deviceId: String? = null
+  ): Result<Boolean> =
+    kotlinx.coroutines.withContext(Dispatchers.IO) {
+      val bearer = authBearerOrNull()
+        ?: return@withContext Result.failure(IllegalStateException("Authentication required to register notification token."))
+      val uid = currentSessionUser?.userId?.takeIf { it.isNotBlank() }
+        ?: return@withContext Result.failure(IllegalStateException("Missing active user ID."))
+      return@withContext try {
+        BackendClient.getApi(aiEngineSettings.backendUrl).registerNotificationToken(
+          token = bearer,
+          request = BackendRegisterFcmTokenRequest(
+            user_id = uid,
+            fcm_token = fcmToken,
+            device_type = "ANDROID",
+            device_id = deviceId?.takeIf { it.isNotBlank() }
+          )
+        )
+        Result.success(true)
+      } catch (e: Exception) {
+        handleAuthHttpFailure(e, expireOnForbidden = false)
+        Result.failure(Exception(BackendClient.parseApiError(e), e))
+      }
+    }
+
+  suspend fun refreshFcmTokenWithBackend(
+    fcmToken: String,
+    deviceId: String? = null
+  ): Result<Boolean> =
+    kotlinx.coroutines.withContext(Dispatchers.IO) {
+      val bearer = authBearerOrNull()
+        ?: return@withContext Result.failure(IllegalStateException("Authentication required to refresh notification token."))
+      val uid = currentSessionUser?.userId?.takeIf { it.isNotBlank() }
+        ?: return@withContext Result.failure(IllegalStateException("Missing active user ID."))
+      return@withContext try {
+        BackendClient.getApi(aiEngineSettings.backendUrl).refreshNotificationToken(
+          token = bearer,
+          request = BackendRegisterFcmTokenRequest(
+            user_id = uid,
+            fcm_token = fcmToken,
+            device_type = "ANDROID",
+            device_id = deviceId?.takeIf { it.isNotBlank() }
+          )
+        )
+        Result.success(true)
+      } catch (e: Exception) {
+        handleAuthHttpFailure(e, expireOnForbidden = false)
+        Result.failure(Exception(BackendClient.parseApiError(e), e))
+      }
+    }
+
+  suspend fun unregisterFcmTokenWithBackend(
+    fcmToken: String? = null,
+    deviceId: String? = null
+  ): Result<Boolean> =
+    kotlinx.coroutines.withContext(Dispatchers.IO) {
+      val bearer = authBearerOrNull()
+        ?: return@withContext Result.failure(IllegalStateException("Authentication required to unregister notification token."))
+      val uid = currentSessionUser?.userId?.takeIf { it.isNotBlank() }
+        ?: return@withContext Result.failure(IllegalStateException("Missing active user ID."))
+      unregisterFcmTokenDirect(bearer, uid, fcmToken, deviceId)
+    }
+
+  internal suspend fun unregisterFcmTokenDirect(
+    bearerToken: String,
+    userId: String,
+    fcmToken: String? = null,
+    deviceId: String? = null
+  ): Result<Boolean> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    return@withContext try {
+      BackendClient.getApi(aiEngineSettings.backendUrl).unregisterNotificationToken(
+        token = bearerToken,
+        request = BackendUnregisterFcmTokenRequest(
+          user_id = userId,
+          fcm_token = fcmToken?.takeIf { it.isNotBlank() },
+          device_id = deviceId?.takeIf { it.isNotBlank() }
+        )
+      )
+      Result.success(true)
+    } catch (e: Exception) {
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
+    }
+  }
+
+  // Private Firebase Storage (STR-01) — Backend-authorized upload/list/signed-download/delete
+  suspend fun uploadPrivateDocumentToBackend(
+    filename: String,
+    contentType: String,
+    bytes: ByteArray,
+    category: String,
+    bookingId: String? = null,
+    supportThreadId: String? = null,
+    operatorId: String? = null
+  ): Result<BackendPrivateStorageFileDto> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    val bearer = authBearerOrNull()
+      ?: return@withContext Result.failure(IllegalStateException("Authentication required to upload private documents."))
+    return@withContext try {
+      val textMedia = "text/plain".toMediaTypeOrNull()
+      val fileBody = bytes.toRequestBody(contentType.toMediaTypeOrNull())
+      val part = okhttp3.MultipartBody.Part.createFormData("file", filename, fileBody)
+      val resp = BackendClient.getApi(aiEngineSettings.backendUrl).uploadPrivateDocument(
+        token = bearer,
+        file = part,
+        category = category.toRequestBody(textMedia),
+        bookingId = bookingId?.takeIf { it.isNotBlank() }?.toRequestBody(textMedia),
+        supportThreadId = supportThreadId?.takeIf { it.isNotBlank() }?.toRequestBody(textMedia),
+        operatorId = operatorId?.takeIf { it.isNotBlank() }?.toRequestBody(textMedia)
+      )
+      val dto = resp.file ?: return@withContext Result.failure(IllegalStateException("Storage server did not return file metadata."))
+      Result.success(dto)
+    } catch (e: Exception) {
+      handleAuthHttpFailure(e, expireOnForbidden = false)
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
+    }
+  }
+
+  suspend fun listPrivateDocumentsFromBackend(
+    category: String? = null,
+    bookingId: String? = null,
+    supportThreadId: String? = null
+  ): Result<List<BackendPrivateStorageFileDto>> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    val bearer = authBearerOrNull()
+      ?: return@withContext Result.failure(IllegalStateException("Authentication required to list private documents."))
+    return@withContext try {
+      val resp = BackendClient.getApi(aiEngineSettings.backendUrl).listPrivateDocuments(
+        token = bearer,
+        category = category,
+        bookingId = bookingId,
+        supportThreadId = supportThreadId
+      )
+      Result.success(resp.files)
+    } catch (e: Exception) {
+      handleAuthHttpFailure(e, expireOnForbidden = false)
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
+    }
+  }
+
+  suspend fun getPrivateDocumentDownloadUrlFromBackend(
+    fileId: String,
+    expiresInSeconds: Int? = null
+  ): Result<BackendPrivateStorageDownloadUrlResponse> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    val bearer = authBearerOrNull()
+      ?: return@withContext Result.failure(IllegalStateException("Authentication required to download private documents."))
+    return@withContext try {
+      val resp = BackendClient.getApi(aiEngineSettings.backendUrl).getPrivateDocumentDownloadUrl(
+        token = bearer,
+        fileId = fileId,
+        expiresIn = expiresInSeconds
+      )
+      Result.success(resp)
+    } catch (e: Exception) {
+      handleAuthHttpFailure(e, expireOnForbidden = false)
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
+    }
+  }
+
+  suspend fun deletePrivateDocumentFromBackend(fileId: String): Result<Boolean> =
+    kotlinx.coroutines.withContext(Dispatchers.IO) {
+      val bearer = authBearerOrNull()
+        ?: return@withContext Result.failure(IllegalStateException("Authentication required to delete private documents."))
+      return@withContext try {
+        BackendClient.getApi(aiEngineSettings.backendUrl).deletePrivateDocument(
+          token = bearer,
+          fileId = fileId
+        )
+        Result.success(true)
+      } catch (e: Exception) {
+        handleAuthHttpFailure(e, expireOnForbidden = false)
+        Result.failure(Exception(BackendClient.parseApiError(e), e))
+      }
+    }
+
+  suspend fun requestRefundWithBackend(bookingId: String, reason: String, amountInr: Int? = null): Result<BackendRefundActionResponse> =
+    kotlinx.coroutines.withContext(Dispatchers.IO) {
+      val bearer = authBearerOrNull()
+        ?: return@withContext Result.failure(IllegalStateException("Please sign in to request a refund."))
+      return@withContext try {
+        val resp = BackendClient.getApi(aiEngineSettings.backendUrl).requestRefund(
+          token = bearer,
+          request = BackendRefundRequestPayload(booking_id = bookingId, reason = reason, amount_inr = amountInr)
+        )
+        Result.success(resp)
+      } catch (e: Exception) {
+        handleAuthHttpFailure(e, expireOnForbidden = false)
+        Result.failure(Exception(BackendClient.parseApiError(e), e))
+      }
+    }
+
+  suspend fun fetchRefundsFromBackend(status: String? = null): Result<List<BackendRefundDto>> =
+    kotlinx.coroutines.withContext(Dispatchers.IO) {
+      val bearer = authBearerOrNull()
+        ?: return@withContext Result.failure(IllegalStateException("Please sign in to view refunds."))
+      return@withContext try {
+        val resp = BackendClient.getApi(aiEngineSettings.backendUrl).listRefunds(token = bearer, status = status)
+        Result.success(resp.refunds)
+      } catch (e: Exception) {
+        handleAuthHttpFailure(e, expireOnForbidden = false)
+        Result.failure(Exception(BackendClient.parseApiError(e), e))
+      }
+    }
+
+  suspend fun processRefundWithBackend(
+    refundId: String,
+    decision: String,
+    gatewayRefundId: String? = null,
+    adminNotes: String? = null
+  ): Result<BackendRefundActionResponse> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    val bearer = authBearerOrNull()
+      ?: return@withContext Result.failure(IllegalStateException("Admin authentication required to process refunds."))
+    return@withContext try {
+      val resp = BackendClient.getApi(aiEngineSettings.backendUrl).processRefund(
+        token = bearer,
+        refundId = refundId,
+        request = BackendRefundProcessPayload(
+          decision = decision,
+          gateway_refund_id = gatewayRefundId,
+          admin_notes = adminNotes
+        )
+      )
+      Result.success(resp)
+    } catch (e: Exception) {
+      handleAuthHttpFailure(e, expireOnForbidden = false)
+      Result.failure(Exception(BackendClient.parseApiError(e), e))
+    }
+  }
 
   suspend fun fetchItinerariesFromBackend(
     destinationId: String? = null,

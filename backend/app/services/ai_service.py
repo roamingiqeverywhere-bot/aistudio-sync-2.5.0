@@ -118,58 +118,61 @@ class TravelAiIntelligenceService:
             missing.append("Number of travellers (e.g. 2 travellers)")
         return missing
 
-    def generate_chat_response(self, message: str, current_prefs: Optional[Dict[str, Any]] = None, user_id: str = "anon") -> Dict[str, Any]:
-        prefs = self.extract_intent(message, current_prefs)
-        missing = self.find_missing_information(message, prefs)
+    def _build_grounded_prompt(
+        self,
+        message: str,
+        prefs: Dict[str, Any],
+        plan: Dict[str, Any],
+        rag: Dict[str, Any],
+    ) -> str:
+        docs = rag.get("knowledge_documents", [])[:4]
+        catalog = rag.get("catalog_matches", {})
+        doc_snippets = "\n".join(
+            f"- [{d.get('title', 'Guide')} | {d.get('region', '')}]: {str(d.get('content', ''))[:400]}"
+            for d in docs
+        ) or "No verified knowledge base documents matched."
+        catalog_lines = []
+        for d in catalog.get("destinations", [])[:3]:
+            catalog_lines.append(f"Destination: {d.get('name')} ({d.get('state', '')}) - Best: {d.get('best_seasons', '')}")
+        for p in catalog.get("packages", [])[:3]:
+            catalog_lines.append(f"Package: {p.get('title')} - ₹{p.get('price_inr')} ({p.get('duration_days')} days)")
+        for s in catalog.get("stays", [])[:3]:
+            catalog_lines.append(f"Stay: {s.get('name')} ({s.get('location', '')}) - ₹{s.get('price_per_night_inr')}/night")
+        for a in catalog.get("activities", [])[:3]:
+            catalog_lines.append(f"Activity: {a.get('title')} - ₹{a.get('price_inr')}")
+        catalog_summary = "\n".join(catalog_lines) or "No published inventory records matched."
 
-        cache_key = f"chat_{prefs['destination'].lower()}_{prefs['duration_days']}d_{prefs['budget_inr']}_{prefs['travellers_count']}"
-        cached = cache.get(cache_key)
-        if cached:
-            cached["is_cached"] = True
-            return cached
-
-        lower = message.lower()
-        is_direct_plan_request = any(w in lower for w in ["plan", "itinerary", "trip", "schedule", "book"]) or len(message.split()) > 5
-
-        if missing and not is_direct_plan_request:
-            reply_text = f"I'm excited to help you plan your journey to {prefs['destination']}! To tailor the ideal experience, could you share:\n\n• " + "\n• ".join(missing)
-            res = {
-                "message_id": f"msg_{hash(message) % 100000}",
-                "text": reply_text,
-                "preferences": prefs,
-                "missing_details": missing,
-                "suggested_prompts": [
-                    f"3 Days in {prefs['destination']} under ₹7,000",
-                    f"Solo trip to {prefs['destination']}",
-                    f"Couple getaway to {prefs['destination']}"
-                ],
-                "generated_plan": None,
-                "provider": "DETERMINISTIC_RULES",
-                "is_cached": False
-            }
-            return res
-
-        # Retrieve live grounded context from PostgreSQL/SQLite knowledge base & published catalog
-        from .knowledge_service import knowledge_service
-        rag = knowledge_service.retrieve_grounded_context(
-            query=message,
-            destination=prefs.get("destination"),
-            limit=5,
-            user_id=user_id,
+        return (
+            f"User travel request: {message}\n"
+            f"Parsed preferences: destination={prefs.get('destination')}, duration_days={prefs.get('duration_days')}, "
+            f"budget_inr={prefs.get('budget_inr')}, travellers={prefs.get('travellers_count')}, style={prefs.get('group_type')}.\n"
+            f"Estimated itinerary cost: ₹{plan['budget_breakdown']['total_estimated_cost_inr']:,}.\n\n"
+            f"Verified RoamingIQ Knowledge Base Context:\n{doc_snippets}\n\n"
+            f"Published RoamingIQ Catalog:\n{catalog_summary}\n\n"
+            f"Write a concise, helpful, grounded response (4-6 bullet points max). "
+            f"Only cite prices/packages present in the catalog above; do not fabricate live availability or bookings."
         )
+
+    def _build_local_fallback_response(
+        self,
+        message: str,
+        prefs: Dict[str, Any],
+        plan: Dict[str, Any],
+        rag: Dict[str, Any],
+        fallback_reason: str = "GEMINI_UNCONFIGURED",
+    ) -> Dict[str, Any]:
         citations = rag.get("citations", [])
         catalog_matches = rag.get("catalog_matches", {})
+        live_dest_count = len(catalog_matches.get("destinations", []))
         live_pkg_count = len(catalog_matches.get("packages", []))
         live_act_count = len(catalog_matches.get("activities", []))
         live_stay_count = len(catalog_matches.get("stays", []))
         has_live_grounding = bool(rag.get("grounded"))
 
-        # Generate complete verified plan
-        plan = itinerary_service.generate_plan(prefs)
-
         grounding_line = (
             f"• **Verified Knowledge & Live Catalog:** Grounded in {len(citations)} verified guide(s), "
-            f"{live_pkg_count} published package(s), {live_act_count} activity(ies), and {live_stay_count} stay(s) from the RoamingIQ database."
+            f"{live_dest_count} destination(s), {live_pkg_count} published package(s), "
+            f"{live_act_count} activity(ies), and {live_stay_count} stay(s) from the RoamingIQ database."
             if has_live_grounding
             else "• **Catalog Notice:** No verified packages or knowledge guides are published yet for this destination in the live database. Showing a structured draft estimate — contact RoamingIQ Support or submit a Custom Trip Request for verified pricing."
         )
@@ -182,8 +185,8 @@ class TravelAiIntelligenceService:
             f"{grounding_line}"
         )
 
-        res = {
-            "message_id": f"msg_{hash(message) % 100000}",
+        return {
+            "message_id": f"msg_{abs(hash(message)) % 100000}",
             "text": intro,
             "preferences": prefs,
             "missing_details": [],
@@ -197,10 +200,144 @@ class TravelAiIntelligenceService:
             "grounded_sources": citations,
             "catalog_matches": catalog_matches,
             "rag_grounded": has_live_grounding,
-            "provider": "GEMINI_POSTGRES_RAG" if settings.GEMINI_API_KEY else "POSTGRES_RAG_HYBRID_ENGINE",
-            "is_cached": False
+            "retrieval_errors": rag.get("retrieval_errors", []),
+            "ai_mode": "local_fallback",
+            "fallback_reason": fallback_reason,
+            "provider": "LOCAL_POSTGRES_RAG_FALLBACK",
+            "is_cached": False,
         }
 
+    async def generate_chat_response_async(
+        self,
+        message: str,
+        current_prefs: Optional[Dict[str, Any]] = None,
+        user_id: str = "anon",
+    ) -> Dict[str, Any]:
+        prefs = self.extract_intent(message, current_prefs)
+        missing = self.find_missing_information(message, prefs)
+
+        gemini_configured = bool((settings.GEMINI_API_KEY or "").strip())
+        cache_key = f"chat_{prefs['destination'].lower()}_{prefs['duration_days']}d_{prefs['budget_inr']}_{prefs['travellers_count']}_{'g' if gemini_configured else 'l'}"
+        cached = cache.get(cache_key)
+        if cached:
+            out = dict(cached)
+            out["is_cached"] = True
+            return out
+
+        lower = message.lower()
+        is_direct_plan_request = any(w in lower for w in ["plan", "itinerary", "trip", "schedule", "book"]) or len(message.split()) > 5
+
+        if missing and not is_direct_plan_request:
+            reply_text = f"I'm excited to help you plan your journey to {prefs['destination']}! To tailor the ideal experience, could you share:\n\n• " + "\n• ".join(missing)
+            return {
+                "message_id": f"msg_{abs(hash(message)) % 100000}",
+                "text": reply_text,
+                "preferences": prefs,
+                "missing_details": missing,
+                "suggested_prompts": [
+                    f"3 Days in {prefs['destination']} under ₹7,000",
+                    f"Solo trip to {prefs['destination']}",
+                    f"Couple getaway to {prefs['destination']}"
+                ],
+                "generated_plan": None,
+                "ai_mode": "deterministic_clarification",
+                "provider": "DETERMINISTIC_RULES",
+                "is_cached": False,
+            }
+
+        from .knowledge_service import knowledge_service
+        rag = knowledge_service.retrieve_grounded_context(
+            query=message,
+            destination=prefs.get("destination"),
+            limit=5,
+            user_id=user_id,
+        )
+        plan = itinerary_service.generate_plan(prefs)
+        res = self._build_local_fallback_response(
+            message=message,
+            prefs=prefs,
+            plan=plan,
+            rag=rag,
+            fallback_reason="GEMINI_UNCONFIGURED" if not gemini_configured else "GEMINI_FALLBACK",
+        )
+
+        if gemini_configured:
+            try:
+                from .gemini_research import generate_research_answer
+                grounded_prompt = self._build_grounded_prompt(message, prefs, plan, rag)
+                llm_res = await generate_research_answer(
+                    query=grounded_prompt,
+                    history=[],
+                    language="auto",
+                    use_search=False,
+                )
+                answer_text = (llm_res.get("answer") or "").strip()
+                if answer_text:
+                    res["text"] = answer_text
+                    res["provider"] = "GEMINI_POSTGRES_RAG"
+                    res["ai_mode"] = "gemini_grounded"
+                    res["fallback_reason"] = None
+                    res["model"] = llm_res.get("model", settings.GEMINI_MODEL)
+            except Exception as exc:
+                logger.warning("Gemini chat synthesis failed; falling back to local RAG response: %s", exc)
+                res["fallback_reason"] = f"GEMINI_ERROR:{type(exc).__name__}"
+
+        cache.set(cache_key, res, ttl=settings.CACHE_TTL_SECONDS)
+        return res
+
+    def generate_chat_response(
+        self,
+        message: str,
+        current_prefs: Optional[Dict[str, Any]] = None,
+        user_id: str = "anon",
+    ) -> Dict[str, Any]:
+        """Synchronous chat response path using grounded RAG + honest local fallback attribution."""
+        prefs = self.extract_intent(message, current_prefs)
+        missing = self.find_missing_information(message, prefs)
+
+        cache_key = f"chat_sync_{prefs['destination'].lower()}_{prefs['duration_days']}d_{prefs['budget_inr']}_{prefs['travellers_count']}"
+        cached = cache.get(cache_key)
+        if cached:
+            out = dict(cached)
+            out["is_cached"] = True
+            return out
+
+        lower = message.lower()
+        is_direct_plan_request = any(w in lower for w in ["plan", "itinerary", "trip", "schedule", "book"]) or len(message.split()) > 5
+
+        if missing and not is_direct_plan_request:
+            reply_text = f"I'm excited to help you plan your journey to {prefs['destination']}! To tailor the ideal experience, could you share:\n\n• " + "\n• ".join(missing)
+            return {
+                "message_id": f"msg_{abs(hash(message)) % 100000}",
+                "text": reply_text,
+                "preferences": prefs,
+                "missing_details": missing,
+                "suggested_prompts": [
+                    f"3 Days in {prefs['destination']} under ₹7,000",
+                    f"Solo trip to {prefs['destination']}",
+                    f"Couple getaway to {prefs['destination']}"
+                ],
+                "generated_plan": None,
+                "ai_mode": "deterministic_clarification",
+                "provider": "DETERMINISTIC_RULES",
+                "is_cached": False,
+            }
+
+        from .knowledge_service import knowledge_service
+        rag = knowledge_service.retrieve_grounded_context(
+            query=message,
+            destination=prefs.get("destination"),
+            limit=5,
+            user_id=user_id,
+        )
+        plan = itinerary_service.generate_plan(prefs)
+        res = self._build_local_fallback_response(
+            message=message,
+            prefs=prefs,
+            plan=plan,
+            rag=rag,
+            fallback_reason="SYNC_LOCAL_FALLBACK" if settings.GEMINI_API_KEY else "GEMINI_UNCONFIGURED",
+        )
         cache.set(cache_key, res, ttl=settings.CACHE_TTL_SECONDS)
         return res
 

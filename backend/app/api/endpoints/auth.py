@@ -629,11 +629,12 @@ async def update_my_profile(
             raise HTTPException(status_code=422, detail="Avatar URL must use HTTPS.")
 
     with connect() as c:
-        user_cols = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
-        if "avatar_url" not in user_cols:
-            c.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''")
-        if "bio" not in user_cols:
-            c.execute("ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''")
+        if getattr(c, "dialect", "sqlite") != "postgresql":
+            user_cols = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+            if "avatar_url" not in user_cols:
+                c.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''")
+            if "bio" not in user_cols:
+                c.execute("ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''")
 
         row = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not row:

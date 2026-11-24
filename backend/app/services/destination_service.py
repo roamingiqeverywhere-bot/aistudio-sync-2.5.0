@@ -69,17 +69,18 @@ class DestinationKnowledgeService:
     """
 
     def _ensure_table(self, c) -> None:
-        dialect = getattr(c, "dialect", "sqlite")
-        float_type = "DOUBLE PRECISION" if dialect == "postgresql" else "REAL"
-        c.execute(f"""
+        if getattr(c, "dialect", "sqlite") == "postgresql":
+            # Production/PostgreSQL schema is managed exclusively by explicit SQL migrations (001-005).
+            return
+        c.execute("""
         CREATE TABLE IF NOT EXISTS destinations (
             id TEXT PRIMARY KEY,
             slug TEXT NOT NULL UNIQUE,
             name TEXT NOT NULL,
             state TEXT NOT NULL DEFAULT '',
             country TEXT NOT NULL DEFAULT 'India',
-            latitude {float_type},
-            longitude {float_type},
+            latitude REAL,
+            longitude REAL,
             overview TEXT NOT NULL DEFAULT '',
             description TEXT NOT NULL DEFAULT '',
             history_culture TEXT NOT NULL DEFAULT '',
@@ -102,8 +103,8 @@ class DestinationKnowledgeService:
             status TEXT NOT NULL DEFAULT 'DRAFT',
             review_status TEXT NOT NULL DEFAULT 'VERIFIED',
             is_published INTEGER NOT NULL DEFAULT 0,
-            created_at {float_type} NOT NULL,
-            updated_at {float_type} NOT NULL
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
         )
         """)
         seed_fresh_start_destinations(c)

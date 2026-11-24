@@ -366,10 +366,27 @@ fun BookingsScreen(
   bookingForPayment?.let { booking ->
     DirectUpiPaymentDialog(
       booking = booking,
-      onDismiss = { bookingForPayment = null },
-      onPaymentSubmitted = { _ ->
-        Toast.makeText(context, "Direct UPI payment submitted for ${booking.referenceNumber}!", Toast.LENGTH_LONG).show()
+      onDismiss = {
         bookingForPayment = null
+        coroutineScope.launch { RoamingRepository.fetchBookingsFromBackend() }
+      },
+      onPaymentSubmitted = { txn ->
+        val label = if (txn.upiIdUsed == "RAZORPAY") {
+          "Payment verified via Razorpay (${txn.transactionId})!"
+        } else {
+          "Direct UPI payment submitted for ${booking.referenceNumber}!"
+        }
+        Toast.makeText(context, label, Toast.LENGTH_LONG).show()
+        bookingForPayment = null
+        coroutineScope.launch { RoamingRepository.fetchBookingsFromBackend() }
+      },
+      onRazorpayVerified = { verified ->
+        Toast.makeText(
+          context,
+          "Razorpay payment verified (${verified.payment_id}). Status: ${verified.booking_status}",
+          Toast.LENGTH_LONG
+        ).show()
+        coroutineScope.launch { RoamingRepository.fetchBookingsFromBackend() }
       }
     )
   }

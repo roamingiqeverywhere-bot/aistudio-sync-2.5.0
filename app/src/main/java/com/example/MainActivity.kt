@@ -1,21 +1,32 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import com.example.data.*
 import com.example.ui.screens.*
 import com.example.ui.theme.MyApplicationTheme
+import com.razorpay.PaymentData
+import com.razorpay.PaymentResultWithDataListener
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), PaymentResultWithDataListener {
+  private val pendingNotificationNavTargetState = mutableStateOf<String?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     RoamingRepository.initializeWithContext(applicationContext)
+    FcmNotificationManager.ensureNotificationChannels(applicationContext)
+    RazorpayCheckoutManager.initialize(applicationContext)
+    pendingNotificationNavTargetState.value = FcmNotificationManager.extractNavTargetFromIntent(intent)
     setContent {
       MyApplicationTheme {
         // Start at Animated Adventure Splash screen
@@ -26,6 +37,48 @@ class MainActivity : ComponentActivity() {
         var selectedBooking by remember { mutableStateOf<BookingRecord?>(RoamingRepository.bookings.firstOrNull()) }
         var selectedTravellerId by remember { mutableStateOf(RoamingRepository.currentSessionUser?.userId ?: "") }
         val sessionExpiredTs by RoamingRepository.sessionExpiredEvents.collectAsState()
+        val isBackendAuthenticated by RoamingRepository.isBackendAuthenticatedFlow.collectAsState()
+        var notificationPermissionRequested by remember { mutableStateOf(false) }
+        val pendingNavTarget = pendingNotificationNavTargetState.value
+
+        val notificationPermissionLauncher = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+          if (granted) {
+            FcmNotificationManager.syncCurrentTokenInBackground(applicationContext)
+          }
+        }
+
+        LaunchedEffect(isBackendAuthenticated) {
+          if (isBackendAuthenticated) {
+            FcmNotificationManager.syncCurrentTokenInBackground(applicationContext)
+            if (FcmNotificationManager.requiresNotificationRuntimePermission() &&
+              !FcmNotificationManager.hasNotificationPermission(this@MainActivity) &&
+              !notificationPermissionRequested
+            ) {
+              notificationPermissionRequested = true
+              notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+          }
+        }
+
+        LaunchedEffect(pendingNavTarget, isBackendAuthenticated, currentScreen) {
+          if (!pendingNavTarget.isNullOrBlank() && isBackendAuthenticated && currentScreen != Screen.SPLASH) {
+            val destination = when (pendingNavTarget) {
+              "BOOKINGS" -> Screen.BOOKINGS
+              "CHAT" -> Screen.CHAT
+              "SUPPORT_CHAT" -> Screen.SUPPORT_CHAT
+              "COMMUNITY" -> Screen.COMMUNITY
+              "NOTIFICATIONS" -> Screen.NOTIFICATIONS
+              "HOME" -> Screen.HOME
+              else -> null
+            }
+            if (destination != null) {
+              currentScreen = destination
+            }
+            pendingNotificationNavTargetState.value = null
+          }
+        }
 
         LaunchedEffect(sessionExpiredTs) {
           if (sessionExpiredTs > 0L && currentScreen !in setOf(
@@ -364,6 +417,22 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    FcmNotificationManager.extractNavTargetFromIntent(intent)?.let { target ->
+      pendingNotificationNavTargetState.value = target
+    }
+  }
+
+  override fun onPaymentSuccess(razorpayPaymentId: String?, paymentData: PaymentData?) {
+    RazorpayCheckoutManager.onActivityPaymentSuccess(razorpayPaymentId, paymentData)
+  }
+
+  override fun onPaymentError(errorCode: Int, response: String?, paymentData: PaymentData?) {
+    RazorpayCheckoutManager.onActivityPaymentError(errorCode, response, paymentData)
   }
 }
 

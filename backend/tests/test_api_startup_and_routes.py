@@ -190,13 +190,14 @@ class TestApiStartupAndRoutes(unittest.IsolatedAsyncioTestCase):
                 root_html = await main_mod.landing_page()
                 self.assertIn("RoamingIQ", root_html)
 
-            # Verify CORS middleware and all 22 routers were wired (including Itineraries & Excel CMS)
+            # Verify CORS middleware and all 23 routers were wired (including Itineraries, Excel CMS & Private Storage)
             if shims:
-                self.assertEqual(len(main_mod.app.included_routers), 22)
+                self.assertEqual(len(main_mod.app.included_routers), 23)
                 self.assertTrue(all(prefix == "/api/v1" for _, prefix in main_mod.app.included_routers))
                 self.assertTrue(any(cls.__name__ == "ShimCORSMiddleware" for cls, _ in main_mod.app.middleware_calls))
                 self.assertIn(("GET", "/health"), main_mod.app.routes)
                 self.assertIn(("GET", "/"), main_mod.app.routes)
+                self.assertIn(("GET", "/api/v1/app/apk-metadata"), main_mod.app.routes)
 
             # Verify Dockerfile entrypoint matches app.main:app
             dockerfile_path = Path("backend/Dockerfile")

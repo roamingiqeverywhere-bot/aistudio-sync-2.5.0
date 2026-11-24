@@ -148,6 +148,8 @@ class PrivateBusRouteService:
         if is_production_environment() and not (force or settings.should_auto_migrate_on_startup()):
             return
         with connect() as c:
+            if getattr(c, "dialect", "sqlite") == "postgresql" and not force:
+                return
             c.executescript("""
             CREATE TABLE IF NOT EXISTS canonical_cities (
                 id TEXT PRIMARY KEY,

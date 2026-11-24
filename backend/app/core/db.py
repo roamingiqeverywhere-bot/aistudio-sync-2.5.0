@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import os
@@ -83,6 +84,10 @@ _TABLE_PRIMARY_KEYS: Dict[str, List[str]] = {
     "destinations": ["id"],
     "itineraries": ["id"],
     "excel_import_jobs": ["id"],
+    "refunds": ["id"],
+    "payment_orders": ["order_id"],
+    "fcm_device_tokens": ["id"],
+    "private_storage_objects": ["id"],
 }
 
 # Exactly TWO approved fresh-start example destination records (no banned seeded destinations).
@@ -285,6 +290,13 @@ def translate_sql_for_postgres(sql: str) -> str:
         flags=re.IGNORECASE,
     )
     s = re.sub(r"\bMAX\s*\(\s*0\s*,", "GREATEST(0,", s, flags=re.IGNORECASE)
+    # Make ALTER TABLE ... ADD COLUMN idempotent on PostgreSQL
+    s = re.sub(
+        r"(ALTER\s+TABLE\s+[a-zA-Z0-9_]+\s+ADD\s+COLUMN\s+)(?!IF\s+NOT\s+EXISTS\b)",
+        r"\1IF NOT EXISTS ",
+        s,
+        flags=re.IGNORECASE,
+    )
 
     # INSERT OR IGNORE
     if re.match(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\s+", s, flags=re.IGNORECASE):
@@ -395,12 +407,14 @@ class PostgresDBAPIConnectionAdapter:
         m_pragma = re.match(r"^PRAGMA\s+table_info\(\s*([a-zA-Z0-9_]+)\s*\)\s*;?$", stmt_strip, flags=re.IGNORECASE)
         if m_pragma:
             tbl = m_pragma.group(1).lower()
-            pg_sql = "SELECT column_name AS name FROM information_schema.columns WHERE table_name = %s"
+            pg_sql = (
+                "SELECT column_name AS name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = %s"
+            )
             cur = self._conn.cursor()
             cur.execute(pg_sql, (tbl,))
             fetched = cur.fetchall() or []
-            cols = [d[0] for d in (cur.description or [("name",)])]
-            rows = [RowCompat(cols, r if isinstance(r, (list, tuple)) else [r]) for r in fetched]
+            rows = [RowCompat(["name"], [r[0]] if isinstance(r, (list, tuple)) else [r]) for r in fetched]
             return CursorCompat(rows, getattr(cur, "rowcount", len(rows)))
 
         pg_sql = translate_sql_for_postgres(stmt_strip)
@@ -694,14 +708,95 @@ def connect():
         path = Path(settings.DATABASE_PATH)
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(path), timeout=10)
+    c = sqlite3.connect(str(path), timeout=30)
     c.row_factory = sqlite3.Row
     try:
         c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA busy_timeout=30000")
         c.execute("PRAGMA foreign_keys=ON")
     except sqlite3.OperationalError:
         pass
     return c
+
+
+def is_postgres_connection(conn: Any) -> bool:
+    return getattr(conn, "dialect", "sqlite") == "postgresql"
+
+
+def lock_row_clause(conn: Any) -> str:
+    """
+    Returns PostgreSQL row-level exclusive lock clause (` FOR UPDATE`) for cross-instance
+    financial serialization. On SQLite, `connect_write_tx()` uses `BEGIN IMMEDIATE` to
+    serialize concurrent writers across independent connections.
+    """
+    return " FOR UPDATE" if is_postgres_connection(conn) else ""
+
+
+@contextlib.contextmanager
+def connect_write_tx(max_retries: int = 12, base_backoff_sec: float = 0.02):
+    """
+    Authoritative cross-instance write transaction context manager:
+      - PostgreSQL: opens a DB transaction where callers acquire row locks via `SELECT ... FOR UPDATE`.
+      - SQLite (dev/test): opens an autocommit-disabled connection and acquires a write lock
+        immediately via `BEGIN IMMEDIATE` with bounded busy retry, serializing concurrent
+        independent connections without relying on in-process thread locks.
+    """
+    db_url = _resolve_configured_db_url()
+    is_prod = is_production_environment()
+
+    if _is_postgres_url(db_url):
+        with _open_postgres_connection(db_url) as pg_conn:
+            yield pg_conn
+        return
+
+    if is_prod:
+        raise DatabaseConfigurationError(
+            "CRITICAL: In production (ENVIRONMENT=production), SQLite connections are completely disabled. "
+            "A valid PostgreSQL DATABASE_URL must be configured."
+        )
+
+    if db_url.startswith("sqlite:///"):
+        raw_sqlite_path = db_url[len("sqlite:///"):]
+        path = Path(raw_sqlite_path)
+    else:
+        path = Path(settings.DATABASE_PATH)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("PRAGMA foreign_keys=ON")
+        except sqlite3.OperationalError:
+            pass
+
+        for attempt in range(max_retries):
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                break
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < max_retries - 1:
+                    time.sleep(base_backoff_sec * (attempt + 1))
+                    continue
+                raise
+
+        try:
+            yield conn
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def init_db(force_ddl: bool = False, force_seed: bool = False):
@@ -1063,7 +1158,12 @@ def init_db(force_ddl: bool = False, force_seed: bool = False):
             event_id TEXT PRIMARY KEY,
             event_type TEXT NOT NULL,
             processed_at REAL NOT NULL,
-            payload_json TEXT DEFAULT '{}'
+            payload_json TEXT DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'PROCESSED',
+            attempt_count INTEGER NOT NULL DEFAULT 1,
+            last_error TEXT DEFAULT '',
+            locked_at REAL,
+            updated_at REAL
         );
 
         CREATE TABLE IF NOT EXISTS fcm_tokens (
@@ -1071,6 +1171,37 @@ def init_db(force_ddl: bool = False, force_seed: bool = False):
             fcm_token TEXT NOT NULL,
             device_type TEXT DEFAULT 'ANDROID',
             updated_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS fcm_device_tokens (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            fcm_token TEXT UNIQUE NOT NULL,
+            device_id TEXT DEFAULT '',
+            device_type TEXT NOT NULL DEFAULT 'ANDROID',
+            platform TEXT NOT NULL DEFAULT 'ANDROID',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS private_storage_objects (
+            id TEXT PRIMARY KEY,
+            object_path TEXT UNIQUE NOT NULL,
+            bucket TEXT NOT NULL,
+            category TEXT NOT NULL,
+            owner_user_id TEXT NOT NULL,
+            operator_id TEXT DEFAULT '',
+            booking_id TEXT DEFAULT '',
+            support_thread_id TEXT DEFAULT '',
+            filename TEXT NOT NULL,
+            content_type TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT DEFAULT '',
+            storage_provider TEXT NOT NULL DEFAULT 'FIREBASE_STORAGE',
+            visibility TEXT NOT NULL DEFAULT 'PRIVATE',
+            created_at REAL NOT NULL,
+            deleted_at REAL
         );
 
         CREATE TABLE IF NOT EXISTS notifications (
@@ -1414,6 +1545,41 @@ def init_db(force_ddl: bool = False, force_seed: bool = False):
             row_report_json TEXT NOT NULL DEFAULT '[]',
             created_at REAL NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS refunds (
+            id TEXT PRIMARY KEY,
+            booking_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            payment_transaction_id TEXT DEFAULT '',
+            payment_method TEXT NOT NULL DEFAULT 'DIRECT_UPI',
+            amount_inr INTEGER NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'REQUESTED',
+            gateway_refund_id TEXT DEFAULT '',
+            requested_by TEXT NOT NULL,
+            processed_by TEXT DEFAULT '',
+            admin_notes TEXT DEFAULT '',
+            confirmation_source TEXT DEFAULT '',
+            gateway_confirmed_at REAL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            processed_at REAL
+        );
+
+        CREATE TABLE IF NOT EXISTS payment_orders (
+            order_id TEXT PRIMARY KEY,
+            booking_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            gateway TEXT NOT NULL DEFAULT 'RAZORPAY',
+            amount_inr INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'INR',
+            status TEXT NOT NULL DEFAULT 'CREATED',
+            payment_id TEXT DEFAULT '',
+            mode TEXT NOT NULL DEFAULT 'PRODUCTION',
+            created_at REAL NOT NULL,
+            verified_at REAL
+        );
         """)
 
         # Non-destructive schema evolution for existing trip_requests table
@@ -1503,6 +1669,48 @@ def init_db(force_ddl: bool = False, force_seed: bool = False):
         if "rejection_reason" not in media_cols:
             c.execute("ALTER TABLE media_assets ADD COLUMN rejection_reason TEXT DEFAULT ''")
 
+        # Non-destructive schema evolution for idempotency_log durable webhook state machine (Migration 006 parity)
+        idem_cols = {r["name"] for r in c.execute("PRAGMA table_info(idempotency_log)").fetchall()}
+        for col_name, col_ddl in (
+            ("status", "TEXT NOT NULL DEFAULT 'PROCESSED'"),
+            ("attempt_count", "INTEGER NOT NULL DEFAULT 1"),
+            ("last_error", "TEXT DEFAULT ''"),
+            ("locked_at", "REAL"),
+            ("updated_at", "REAL"),
+        ):
+            if col_name not in idem_cols:
+                c.execute(f"ALTER TABLE idempotency_log ADD COLUMN {col_name} {col_ddl}")
+
+        # Financial integrity partial unique indexes (Migration 005 & 006 SQLite parity)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_idempotency_log_status_locked ON idempotency_log(status, locked_at)")
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_payment_id_unique "
+            "ON payment_orders(payment_id) WHERE payment_id IS NOT NULL AND payment_id != ''"
+        )
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_financial_ledger_booking_credit_unique "
+            "ON financial_ledger(booking_id, transaction_type) WHERE transaction_type = 'CREDIT'"
+        )
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_financial_ledger_debit_tx_unique "
+            "ON financial_ledger(booking_id, transaction_id, transaction_type) WHERE transaction_type = 'DEBIT'"
+        )
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_direct_upi_verified_utr_unique "
+            "ON direct_upi_transactions(utr_number) WHERE status = 'VERIFIED' AND utr_number IS NOT NULL AND utr_number != ''"
+        )
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_refunds_active_booking_unique "
+            "ON refunds(booking_id) WHERE status IN ('REQUESTED', 'APPROVED', 'SUBMITTED_TO_GATEWAY', 'PROCESSING', 'GATEWAY_CONFIRMED', 'REFUNDED')"
+        )
+        c.execute("CREATE INDEX IF NOT EXISTS idx_request_windows_window_start ON request_windows(window_start)")
+
+        refund_cols = {r["name"] for r in c.execute("PRAGMA table_info(refunds)").fetchall()}
+        if "confirmation_source" not in refund_cols:
+            c.execute("ALTER TABLE refunds ADD COLUMN confirmation_source TEXT DEFAULT ''")
+        if "gateway_confirmed_at" not in refund_cols:
+            c.execute("ALTER TABLE refunds ADD COLUMN gateway_confirmed_at REAL")
+
         try:
             c.execute("""
             CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts
@@ -1537,6 +1745,12 @@ def init_db(force_ddl: bool = False, force_seed: bool = False):
         CREATE INDEX IF NOT EXISTS idx_destinations_status_pub ON destinations(status, is_published, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_itineraries_dest ON itineraries(destination_id, status);
         CREATE INDEX IF NOT EXISTS idx_excel_jobs_module_created ON excel_import_jobs(module, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_refunds_booking ON refunds(booking_id, status);
+        CREATE INDEX IF NOT EXISTS idx_refunds_user ON refunds(user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_refunds_status ON refunds(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_payment_orders_booking ON payment_orders(booking_id, created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_payment_id_unique ON payment_orders(payment_id) WHERE payment_id IS NOT NULL AND payment_id != '';
+        CREATE INDEX IF NOT EXISTS idx_ai_retrieval_logs_user ON ai_retrieval_logs(user_id, created_at DESC);
         """)
 
         seed_fresh_start_destinations(c)
@@ -2261,16 +2475,32 @@ def log_usage(route: str, status: str, query: str = "", cache_hit: bool = False,
         )
 
 def rate_limit(client_key: str, limit: int, window_seconds: int = 60) -> bool:
+    """
+    Atomic database-backed fixed-window rate limiter using the existing `request_windows` table.
+    Consistent across multiple horizontally scaled Cloud Run instances via PostgreSQL upsert.
+    """
     now = time.time()
-    with connect() as c:
+    effective_limit = max(1, int(limit))
+    effective_window = max(1, int(window_seconds))
+    cutoff = now - effective_window
+
+    with connect_write_tx() as c:
         row = c.execute(
-            "SELECT window_start, request_count FROM request_windows WHERE client_key=?",
-            (client_key,)
+            """
+            INSERT INTO request_windows (client_key, window_start, request_count)
+            VALUES (?, ?, 1)
+            ON CONFLICT (client_key) DO UPDATE
+            SET request_count = CASE
+                    WHEN request_windows.window_start <= ? THEN 1
+                    ELSE request_windows.request_count + 1
+                END,
+                window_start = CASE
+                    WHEN request_windows.window_start <= ? THEN ?
+                    ELSE request_windows.window_start
+                END
+            RETURNING request_count
+            """,
+            (client_key, now, cutoff, cutoff, now),
         ).fetchone()
-        if not row or now - row["window_start"] >= window_seconds:
-            c.execute("INSERT OR REPLACE INTO request_windows VALUES(?,?,?)", (client_key, now, 1))
-            return True
-        if row["request_count"] >= limit:
-            return False
-        c.execute("UPDATE request_windows SET request_count = request_count + 1 WHERE client_key=?", (client_key,))
-        return True
+        count = int(row[0]) if row is not None else 1
+        return count <= effective_limit

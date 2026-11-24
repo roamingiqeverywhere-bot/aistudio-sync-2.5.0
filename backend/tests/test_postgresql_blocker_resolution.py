@@ -151,8 +151,9 @@ class StrictPostgresCursor:
             self.rowcount = len(self._override_rows)
             return self
 
-        # Convert PostgreSQL %s back to ? for backing SQLite execution
+        # Convert PostgreSQL %s back to ? and strip FOR UPDATE (already logged in self._sql_log) for backing SQLite
         sqlite_sql = s.replace("%s", "?")
+        sqlite_sql = re.sub(r"\s+FOR\s+UPDATE(\s+NOWAIT|\s+SKIP\s+LOCKED)?\s*;?\s*$", "", sqlite_sql, flags=re.IGNORECASE)
         sqlite_sql = re.sub(r"\bDOUBLE\s+PRECISION\b", "REAL", sqlite_sql, flags=re.IGNORECASE)
         sqlite_sql = re.sub(r"\bBIGSERIAL\s+PRIMARY\s+KEY\b", "INTEGER PRIMARY KEY AUTOINCREMENT", sqlite_sql, flags=re.IGNORECASE)
         cur = self._cursor.execute(sqlite_sql, tuple(params) if params else ())
@@ -237,21 +238,21 @@ class TestPostgreSQLBlockerResolution(unittest.IsolatedAsyncioTestCase):
 
         discovered = migration_runner.discover_migration_files()
         versions = [v for v, _ in discovered]
-        self.assertEqual(versions, ["001", "002", "003"])
+        self.assertEqual(versions, ["001", "002", "003", "004", "005", "006", "007"])
 
-        # 2. Dry-run sees 001, 002, and 003 as pending and writes nothing to schema_migrations
+        # 2. Dry-run sees 001..006 as pending and writes nothing to schema_migrations
         rc_dry = migration_runner.run_migration(dry_run=True)
         self.assertEqual(rc_dry, 0)
         with connect() as c:
             applied_before = migration_runner.get_applied_migrations(c)
         self.assertEqual(len(applied_before), 0)
 
-        # 3. Apply migrations 001, 002, and 003 in ascending order against PostgreSQL adapter
+        # 3. Apply migrations 001..006 in ascending order against PostgreSQL adapter
         rc_apply1 = migration_runner.run_migration(apply=True)
         self.assertEqual(rc_apply1, 0)
         with connect() as c:
             applied_after = migration_runner.get_applied_migrations(c)
-        self.assertEqual(list(applied_after.keys()), ["001", "002", "003"])
+        self.assertEqual(list(applied_after.keys()), ["001", "002", "003", "004", "005", "006", "007"])
 
         # 4. Idempotency: re-running --apply executes ZERO statements from 001/002
         log_len_before = len(self.sql_log)
@@ -489,9 +490,9 @@ class TestPostgreSQLBlockerResolution(unittest.IsolatedAsyncioTestCase):
         del_res = await delete_media_by_id(adm_up["asset_id"], current_user=admin)
         self.assertEqual(del_res["status"], "SUCCESS")
 
-        # Critical P0-2 proof: ZERO PRAGMA queries executed against PostgreSQL
+        # Critical P0-2 / P0-4 proof: ZERO PRAGMA queries and ZERO request-time media_assets DDL on PostgreSQL
         self.assertFalse(any(s.upper().startswith("PRAGMA") for s in self.sql_log))
-        self.assertTrue(any("information_schema.columns" in s.lower() for s in self.sql_log))
+        self.assertFalse(any("ALTER TABLE media_assets" in s and "ADD COLUMN" in s for s in self.sql_log[-10:]))
 
     async def test_04_phase_2_pk_registry_and_trip_expenses_on_postgresql(self):
         # Verify explicit PK registrations

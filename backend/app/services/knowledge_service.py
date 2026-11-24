@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import re
 import time
 import uuid
@@ -12,7 +13,52 @@ from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Tuple
 from ..core.db import connect
 
+logger = logging.getLogger("roamingiq.knowledge")
+
 SUPPORTED_KNOWLEDGE_FORMATS = {"txt", "md", "pdf", "docx", "xlsx"}
+
+DISALLOWED_KNOWLEDGE_SOURCE_TYPES = {
+    "private_chat",
+    "direct_message",
+    "dm",
+    "support_message",
+    "support_thread",
+    "user_chat",
+    "private_conversation",
+    "whatsapp_export",
+}
+
+_SENSITIVE_PII_PATTERNS = [
+    ("aadhaar_number", re.compile(r"\b[2-9]\d{3}[\s-]\d{4}[\s-]\d{4}\b")),
+    ("pan_number", re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")),
+    ("payment_card", re.compile(r"\b(?:\d[ -]*?){15,16}\b")),
+    ("private_chat_export", re.compile(r"(?im)^\s*\[\d{1,2}/\d{1,2}/\d{2,4},\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\]\s+[^:]{1,40}:")),
+    ("private_chat_marker", re.compile(r"(?i)\b(?:private\s+chat\s+transcript|direct\s+message\s+dump|support\s+ticket\s+internal\s+note)\b")),
+]
+
+
+def validate_knowledge_content_policy(
+    content: str,
+    source_type: str = "admin_guide",
+    category: str = "GENERAL",
+    filename: str = "",
+) -> None:
+    """Rejects private chat transcripts and sensitive personal/financial PII from entering the shared AI knowledge base."""
+    st = (source_type or "").strip().lower()
+    cat = (category or "").strip().lower()
+    fname = (filename or "").strip().lower()
+    if st in DISALLOWED_KNOWLEDGE_SOURCE_TYPES or cat in DISALLOWED_KNOWLEDGE_SOURCE_TYPES:
+        raise ValueError(
+            "Private chats, direct messages, and internal support transcripts cannot be ingested into the public AI knowledge base."
+        )
+    if any(tok in fname for tok in ("whatsapp", "private_chat", "dm_export", "support_dump")):
+        raise ValueError("Private chat export files are blocked from knowledge base ingestion.")
+    text = content or ""
+    for label, pattern in _SENSITIVE_PII_PATTERNS:
+        if pattern.search(text):
+            raise ValueError(
+                f"Knowledge document rejected by privacy policy ({label} detected). Remove sensitive personal or private chat data before uploading."
+            )
 
 
 def compute_content_hash(text: str) -> str:
@@ -183,7 +229,10 @@ class KnowledgeService:
 
     def _ensure_tables(self, c):
         dialect = getattr(c, "dialect", "sqlite")
-        float_type = "DOUBLE PRECISION" if dialect == "postgresql" else "REAL"
+        if dialect == "postgresql":
+            # Production/PostgreSQL schema is managed exclusively by explicit SQL migrations (001-005).
+            # Never run CREATE TABLE, ALTER TABLE, or PRAGMA on PostgreSQL request paths.
+            return
 
         extra_kd_columns = [
             ("review_status", "TEXT NOT NULL DEFAULT 'VERIFIED'"),
@@ -196,37 +245,21 @@ class KnowledgeService:
             ("is_enabled", "INTEGER NOT NULL DEFAULT 1"),
             ("chunk_size", "INTEGER NOT NULL DEFAULT 600"),
             ("chunk_count", "INTEGER NOT NULL DEFAULT 0"),
-            ("created_at", f"{float_type} DEFAULT 0"),
+            ("created_at", "REAL DEFAULT 0"),
         ]
 
-        if dialect == "postgresql":
-            cols_rows = c.execute(
-                "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?",
-                ("knowledge_documents",),
-            ).fetchall()
-            kd_cols = {
-                str(r.get("column_name") if hasattr(r, "get") else r[0]).lower()
-                for r in cols_rows
-            }
-            if kd_cols:
-                for col_name, col_def in extra_kd_columns:
-                    if col_name not in kd_cols:
-                        c.execute(
-                            f"ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS {col_name} {col_def}"
-                        )
-        else:
-            kd_cols = {
-                str(r["name"]).lower()
-                for r in c.execute("PRAGMA table_info(knowledge_documents)").fetchall()
-            }
-            if kd_cols:
-                for col_name, col_def in extra_kd_columns:
-                    if col_name not in kd_cols:
-                        c.execute(
-                            f"ALTER TABLE knowledge_documents ADD COLUMN {col_name} {col_def}"
-                        )
+        kd_cols = {
+            str(r["name"]).lower()
+            for r in c.execute("PRAGMA table_info(knowledge_documents)").fetchall()
+        }
+        if kd_cols:
+            for col_name, col_def in extra_kd_columns:
+                if col_name not in kd_cols:
+                    c.execute(
+                        f"ALTER TABLE knowledge_documents ADD COLUMN {col_name} {col_def}"
+                    )
 
-        c.execute(f"""
+        c.execute("""
         CREATE TABLE IF NOT EXISTS knowledge_chunks (
             id TEXT PRIMARY KEY,
             document_id TEXT NOT NULL,
@@ -237,10 +270,10 @@ class KnowledgeService:
             source_type TEXT NOT NULL DEFAULT 'admin_guide',
             tags_json TEXT NOT NULL DEFAULT '[]',
             review_status TEXT NOT NULL DEFAULT 'VERIFIED',
-            updated_at {float_type} NOT NULL
+            updated_at REAL NOT NULL
         )
         """)
-        c.execute(f"""
+        c.execute("""
         CREATE TABLE IF NOT EXISTS ai_retrieval_logs (
             id TEXT PRIMARY KEY,
             user_id TEXT DEFAULT 'anon',
@@ -250,7 +283,7 @@ class KnowledgeService:
             retrieved_catalog_json TEXT NOT NULL DEFAULT '[]',
             provider TEXT NOT NULL DEFAULT 'POSTGRES_RAG',
             grounded INTEGER NOT NULL DEFAULT 0,
-            created_at {float_type} NOT NULL
+            created_at REAL NOT NULL
         )
         """)
 
@@ -294,6 +327,13 @@ class KnowledgeService:
         category = str(doc.get("category") or "GENERAL").strip().upper() or "GENERAL"
         file_format = str(doc.get("file_format") or "txt").strip().lower() or "txt"
         filename = str(doc.get("filename") or "").strip()
+        source_type = str(doc.get("source_type") or "admin_guide").strip()
+        validate_knowledge_content_policy(
+            content=content,
+            source_type=source_type,
+            category=category,
+            filename=filename,
+        )
         is_enabled = 1 if doc.get("is_enabled", True) else 0
         explicit_status = (doc.get("review_status") or "").strip().upper()
 
@@ -396,6 +436,13 @@ class KnowledgeService:
 
         if not extracted_text:
             raise ValueError("No readable text could be extracted from the uploaded document")
+
+        validate_knowledge_content_policy(
+            content=extracted_text,
+            source_type=source_type,
+            category=category,
+            filename=filename,
+        )
 
         content_hash = compute_content_hash(extracted_text)
         clean_title = (title or "").strip() or (filename.rsplit(".", 1)[0] if filename else "Knowledge Document")
@@ -704,11 +751,12 @@ class KnowledgeService:
         matched_packages: List[Dict[str, Any]] = []
         matched_activities: List[Dict[str, Any]] = []
         matched_stays: List[Dict[str, Any]] = []
+        retrieval_errors: List[Dict[str, str]] = []
 
         with connect() as c:
             self._ensure_tables(c)
             if terms:
-                # Live published destinations
+                # Live published destinations (strictly using Migration 003 PostgreSQL columns)
                 try:
                     d_where = " OR ".join(
                         "(lower(coalesce(name,'')) LIKE ? OR lower(coalesce(state,'')) LIKE ? OR lower(coalesce(overview,'')) LIKE ?)"
@@ -719,29 +767,58 @@ class KnowledgeService:
                         d_params.extend([f"%{t}%", f"%{t}%", f"%{t}%"])
                     d_params.append(limit)
                     d_rows = c.execute(
-                        f"SELECT id, name, state, category, best_time_to_visit, avg_budget_per_day_inr FROM destinations WHERE status = 'PUBLISHED' AND ({d_where}) LIMIT ?",
+                        f"""
+                        SELECT id, name, state, categories_json, best_seasons, overview, latitude, longitude
+                        FROM destinations
+                        WHERE status = 'PUBLISHED' AND ({d_where})
+                        LIMIT ?
+                        """,
                         d_params,
                     ).fetchall()
-                    matched_destinations = [dict(r) for r in d_rows]
-                except Exception:
+                    for r in d_rows:
+                        item = dict(r)
+                        try:
+                            cats = json.loads(item.get("categories_json") or "[]")
+                        except Exception:
+                            cats = []
+                        item["categories"] = cats if isinstance(cats, list) else []
+                        item["category"] = item["categories"][0] if item["categories"] else ""
+                        item["best_time_to_visit"] = item.get("best_seasons") or ""
+                        matched_destinations.append(item)
+                except Exception as exc:
+                    logger.warning("RAG destinations retrieval failed: %s", exc)
+                    retrieval_errors.append({"source": "destinations", "error": str(exc)})
                     matched_destinations = []
 
-                # Live published itineraries
+                # Live published itineraries (strictly using Migration 003 PostgreSQL columns)
                 try:
                     i_where = " OR ".join(
-                        "(lower(coalesce(title,'')) LIKE ? OR lower(coalesce(destination_name,'')) LIKE ?)"
+                        "(lower(coalesce(title,'')) LIKE ? OR lower(coalesce(destination_name,'')) LIKE ? OR lower(coalesce(summary,'')) LIKE ?)"
                         for _ in terms
                     )
                     i_params: List[Any] = []
                     for t in terms:
-                        i_params.extend([f"%{t}%", f"%{t}%"])
+                        i_params.extend([f"%{t}%", f"%{t}%", f"%{t}%"])
                     i_params.append(limit)
                     i_rows = c.execute(
-                        f"SELECT id, title, destination_name, duration_days, estimated_budget_inr FROM itineraries WHERE status = 'PUBLISHED' AND ({i_where}) LIMIT ?",
+                        f"""
+                        SELECT id, title, destination_id, destination_name, duration_days, summary, tags_json
+                        FROM itineraries
+                        WHERE status = 'PUBLISHED' AND ({i_where})
+                        LIMIT ?
+                        """,
                         i_params,
                     ).fetchall()
-                    matched_itineraries = [dict(r) for r in i_rows]
-                except Exception:
+                    for r in i_rows:
+                        item = dict(r)
+                        try:
+                            item["tags"] = json.loads(item.get("tags_json") or "[]")
+                        except Exception:
+                            item["tags"] = []
+                        matched_itineraries.append(item)
+                except Exception as exc:
+                    logger.warning("RAG itineraries retrieval failed: %s", exc)
+                    retrieval_errors.append({"source": "itineraries", "error": str(exc)})
                     matched_itineraries = []
 
                 # Live published packages
@@ -759,7 +836,9 @@ class KnowledgeService:
                         pkg_params,
                     ).fetchall()
                     matched_packages = [dict(r) for r in pkg_rows]
-                except Exception:
+                except Exception as exc:
+                    logger.warning("RAG packages retrieval failed: %s", exc)
+                    retrieval_errors.append({"source": "packages", "error": str(exc)})
                     matched_packages = []
 
                 # Live published activities
@@ -777,7 +856,9 @@ class KnowledgeService:
                         act_params,
                     ).fetchall()
                     matched_activities = [dict(r) for r in act_rows]
-                except Exception:
+                except Exception as exc:
+                    logger.warning("RAG activities retrieval failed: %s", exc)
+                    retrieval_errors.append({"source": "activities", "error": str(exc)})
                     matched_activities = []
 
                 # Live published stays
@@ -795,7 +876,9 @@ class KnowledgeService:
                         stay_params,
                     ).fetchall()
                     matched_stays = [dict(r) for r in stay_rows]
-                except Exception:
+                except Exception as exc:
+                    logger.warning("RAG stays retrieval failed: %s", exc)
+                    retrieval_errors.append({"source": "stays", "error": str(exc)})
                     matched_stays = []
 
             grounded = bool(
@@ -829,13 +912,15 @@ class KnowledgeService:
                         time.time(),
                     ),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to persist ai_retrieval_logs entry: %s", exc)
+                retrieval_errors.append({"source": "ai_retrieval_logs", "error": str(exc)})
 
         return {
             "query": query,
             "destination": destination or "",
             "grounded": grounded,
+            "retrieval_errors": retrieval_errors,
             "knowledge_documents": docs,
             "catalog_matches": {
                 "destinations": matched_destinations,

@@ -26,9 +26,10 @@ router = APIRouter(prefix="/itineraries", tags=["Itinerary Builder & Published I
 
 
 def _ensure_table(c) -> None:
-    dialect = getattr(c, "dialect", "sqlite")
-    float_type = "DOUBLE PRECISION" if dialect == "postgresql" else "REAL"
-    c.execute(f"""
+    if getattr(c, "dialect", "sqlite") == "postgresql":
+        # Production/PostgreSQL schema is managed exclusively by explicit SQL migrations (001-005).
+        return
+    c.execute("""
     CREATE TABLE IF NOT EXISTS itineraries (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
@@ -43,8 +44,8 @@ def _ensure_table(c) -> None:
         status TEXT NOT NULL DEFAULT 'DRAFT',
         is_published INTEGER NOT NULL DEFAULT 0,
         created_by TEXT NOT NULL DEFAULT 'admin',
-        created_at {float_type} NOT NULL,
-        updated_at {float_type} NOT NULL
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
     )
     """)
 

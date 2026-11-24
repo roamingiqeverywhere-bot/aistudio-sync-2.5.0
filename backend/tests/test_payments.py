@@ -77,13 +77,17 @@ class TestPaymentsModule(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx_other.exception.status_code, 403)
 
     async def test_03_verify_payment_test_simulation(self):
+        owner = {"user_id": "user_pay_test", "role": "CUSTOMER"}
+        order_res = await create_payment_order(
+            CreateOrderRequest(booking_id="bk_test_pay_1", amount_inr=6499, currency="INR"),
+            current_user=owner,
+        )
         req = VerifyPaymentRequest(
             booking_id="bk_test_pay_1",
-            razorpay_order_id="order_test_12345",
+            razorpay_order_id=order_res["order_id"],
             razorpay_payment_id="pay_test_9999",
             razorpay_signature="test_sig"
         )
-        owner = {"user_id": "user_pay_test", "role": "CUSTOMER"}
         res = await verify_payment(req, current_user=owner)
         self.assertEqual(res["status"], "success")
         self.assertEqual(res["booking_status"], "PAID")

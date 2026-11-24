@@ -528,64 +528,67 @@ CREATE TABLE IF NOT EXISTS membership_entitlements (
 CREATE TABLE IF NOT EXISTS stays (
     id VARCHAR(64) PRIMARY KEY,
     operator_id VARCHAR(64) NOT NULL,
-    title VARCHAR(255) NOT NULL,
-    city VARCHAR(128) NOT NULL,
-    state VARCHAR(128) DEFAULT '',
-    property_type VARCHAR(64) DEFAULT 'Hotel',
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(64) NOT NULL,
+    location VARCHAR(128) NOT NULL,
+    destination VARCHAR(128) NOT NULL,
     price_per_night_inr INTEGER NOT NULL,
-    rating DOUBLE PRECISION DEFAULT 4.5,
-    amenities_json TEXT DEFAULT '[]',
-    images_json TEXT DEFAULT '[]',
-    address TEXT DEFAULT '',
-    contact_phone VARCHAR(64) DEFAULT '',
+    rating DOUBLE PRECISION DEFAULT 4.7,
+    image_url TEXT NOT NULL,
+    gallery_json TEXT NOT NULL DEFAULT '[]',
+    amenities_json TEXT NOT NULL DEFAULT '[]',
+    description TEXT DEFAULT '',
+    rooms_json TEXT NOT NULL DEFAULT '[]',
     available_rooms INTEGER DEFAULT 5,
-    status VARCHAR(32) DEFAULT 'ACTIVE',
-    created_at DOUBLE PRECISION NOT NULL
+    is_verified INTEGER DEFAULT 1,
+    status VARCHAR(32) DEFAULT 'PUBLISHED',
+    created_at DOUBLE PRECISION NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS saved_items (
-    id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL,
     item_id VARCHAR(64) NOT NULL,
-    item_type VARCHAR(32) NOT NULL DEFAULT 'DESTINATION',
-    title VARCHAR(255) NOT NULL,
+    item_type VARCHAR(32) NOT NULL,
+    title VARCHAR(255) DEFAULT '',
     subtitle VARCHAR(255) DEFAULT '',
-    price_inr INTEGER DEFAULT 0,
     image_url TEXT DEFAULT '',
+    price_label VARCHAR(64) DEFAULT '',
     created_at DOUBLE PRECISION NOT NULL,
-    UNIQUE(user_id, item_id, item_type)
+    PRIMARY KEY (user_id, item_id, item_type)
 );
 
 CREATE TABLE IF NOT EXISTS saved_itineraries (
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL,
-    destination VARCHAR(128) NOT NULL,
     title VARCHAR(255) NOT NULL,
-    days INTEGER NOT NULL DEFAULT 3,
-    budget_inr INTEGER NOT NULL DEFAULT 15000,
-    travel_style VARCHAR(64) DEFAULT 'BALANCED',
-    itinerary_json TEXT NOT NULL DEFAULT '{}',
+    destination VARCHAR(128) NOT NULL,
+    origin VARCHAR(128) DEFAULT 'Pune',
+    duration_days INTEGER NOT NULL,
+    travellers_count INTEGER DEFAULT 2,
+    budget_inr INTEGER NOT NULL,
+    plan_json TEXT NOT NULL,
     created_at DOUBLE PRECISION NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS membership_plans (
-    id VARCHAR(64) PRIMARY KEY,
-    name VARCHAR(128) NOT NULL,
+    plan_id VARCHAR(64) PRIMARY KEY,
+    title VARCHAR(128) NOT NULL,
     price_inr INTEGER NOT NULL,
-    duration_days INTEGER NOT NULL DEFAULT 365,
-    cashback_pct INTEGER NOT NULL DEFAULT 5,
-    benefits_json TEXT DEFAULT '[]',
-    is_active INTEGER NOT NULL DEFAULT 1,
+    duration_days INTEGER NOT NULL,
+    credits INTEGER NOT NULL,
+    description TEXT NOT NULL,
+    features_json TEXT DEFAULT '[]',
+    is_active INTEGER DEFAULT 1,
     updated_at DOUBLE PRECISION NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS membership_audit_logs (
     id VARCHAR(64) PRIMARY KEY,
-    admin_id VARCHAR(64) NOT NULL,
+    actor_id VARCHAR(64) NOT NULL,
     action VARCHAR(64) NOT NULL,
-    target_id VARCHAR(64) NOT NULL,
-    details TEXT DEFAULT '',
-    created_at DOUBLE PRECISION NOT NULL
+    details TEXT NOT NULL,
+    timestamp DOUBLE PRECISION NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS platform_settings (
@@ -622,7 +625,8 @@ CREATE INDEX IF NOT EXISTS idx_posts_created ON community_posts(status, created_
 CREATE INDEX IF NOT EXISTS idx_chat_conv_ts ON chat_messages(conversation_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_support_user ON support_threads(user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id);
-CREATE INDEX IF NOT EXISTS idx_stays_city ON stays(city, status);
+CREATE INDEX IF NOT EXISTS idx_stays_dest ON stays(destination, status);
+CREATE INDEX IF NOT EXISTS idx_stays_operator ON stays(operator_id, status);
 CREATE INDEX IF NOT EXISTS idx_saved_items_user ON saved_items(user_id);
 CREATE INDEX IF NOT EXISTS idx_saved_itineraries_user ON saved_itineraries(user_id);
 
@@ -791,6 +795,123 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_docs_hash ON knowledge_documents(conten
 CREATE INDEX IF NOT EXISTS idx_stays_approval ON stays(approval_status, status);
 CREATE INDEX IF NOT EXISTS idx_bus_schedules_approval ON private_bus_schedules(approval_status, is_active);
 CREATE INDEX IF NOT EXISTS idx_activities_operator ON activities(operator_id, status);
+
+-- Refunds Lifecycle & Integrity Parity (Migration 004 Parity)
+CREATE TABLE IF NOT EXISTS refunds (
+    id VARCHAR(64) PRIMARY KEY,
+    booking_id VARCHAR(64) NOT NULL,
+    user_id VARCHAR(64) NOT NULL,
+    payment_transaction_id VARCHAR(128) DEFAULT '',
+    payment_method VARCHAR(32) NOT NULL DEFAULT 'DIRECT_UPI',
+    amount_inr INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    status VARCHAR(32) NOT NULL DEFAULT 'REQUESTED',
+    gateway_refund_id VARCHAR(128) DEFAULT '',
+    requested_by VARCHAR(64) NOT NULL,
+    processed_by VARCHAR(64) DEFAULT '',
+    admin_notes TEXT DEFAULT '',
+    created_at DOUBLE PRECISION NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL,
+    processed_at DOUBLE PRECISION
+);
+
+CREATE INDEX IF NOT EXISTS idx_refunds_booking ON refunds(booking_id, status);
+CREATE INDEX IF NOT EXISTS idx_refunds_user ON refunds(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_refunds_status ON refunds(status, created_at DESC);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS firebase_uid VARCHAR(128) DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT DEFAULT '';
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS passenger_count INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS passenger_phone VARCHAR(32) DEFAULT '';
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT '';
+
+-- P0 Security Hardening Parity (Migration 005 Parity)
+CREATE TABLE IF NOT EXISTS payment_orders (
+    order_id VARCHAR(128) PRIMARY KEY,
+    booking_id VARCHAR(64) NOT NULL,
+    user_id VARCHAR(64) NOT NULL,
+    gateway VARCHAR(32) NOT NULL DEFAULT 'RAZORPAY',
+    amount_inr INTEGER NOT NULL,
+    amount_paise INTEGER NOT NULL,
+    currency VARCHAR(16) NOT NULL DEFAULT 'INR',
+    status VARCHAR(32) NOT NULL DEFAULT 'CREATED',
+    payment_id VARCHAR(128) DEFAULT '',
+    mode VARCHAR(32) NOT NULL DEFAULT 'PRODUCTION',
+    created_at DOUBLE PRECISION NOT NULL,
+    verified_at DOUBLE PRECISION
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_orders_booking ON payment_orders(booking_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_payment_id_unique ON payment_orders(payment_id) WHERE payment_id IS NOT NULL AND payment_id != '';
+
+ALTER TABLE refunds ADD COLUMN IF NOT EXISTS confirmation_source VARCHAR(64) DEFAULT '';
+ALTER TABLE refunds ADD COLUMN IF NOT EXISTS gateway_confirmed_at DOUBLE PRECISION;
+
+CREATE INDEX IF NOT EXISTS idx_ai_retrieval_logs_user ON ai_retrieval_logs(user_id, created_at DESC);
+
+-- P1 Financial Integrity & Global Concurrency Parity (Migration 006 Parity)
+ALTER TABLE idempotency_log ADD COLUMN IF NOT EXISTS status VARCHAR(32) NOT NULL DEFAULT 'PROCESSED';
+ALTER TABLE idempotency_log ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE idempotency_log ADD COLUMN IF NOT EXISTS last_error TEXT DEFAULT '';
+ALTER TABLE idempotency_log ADD COLUMN IF NOT EXISTS locked_at DOUBLE PRECISION;
+ALTER TABLE idempotency_log ADD COLUMN IF NOT EXISTS updated_at DOUBLE PRECISION;
+CREATE INDEX IF NOT EXISTS idx_idempotency_log_status_locked ON idempotency_log(status, locked_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_financial_ledger_booking_credit_unique
+    ON financial_ledger(booking_id, transaction_type)
+    WHERE transaction_type = 'CREDIT';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_financial_ledger_debit_tx_unique
+    ON financial_ledger(booking_id, transaction_id, transaction_type)
+    WHERE transaction_type = 'DEBIT';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_direct_upi_verified_utr_unique
+    ON direct_upi_transactions(utr_number)
+    WHERE status = 'VERIFIED' AND utr_number IS NOT NULL AND utr_number != '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_refunds_active_booking_unique
+    ON refunds(booking_id)
+    WHERE status IN ('REQUESTED', 'APPROVED', 'SUBMITTED_TO_GATEWAY', 'PROCESSING', 'GATEWAY_CONFIRMED', 'REFUNDED');
+CREATE INDEX IF NOT EXISTS idx_request_windows_window_start ON request_windows(window_start);
+
+-- Phase 2 FCM Multi-Device & Private Firebase Storage Parity (Migration 007 Parity)
+CREATE TABLE IF NOT EXISTS fcm_device_tokens (
+    id VARCHAR(64) PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    fcm_token TEXT UNIQUE NOT NULL,
+    device_id VARCHAR(128) DEFAULT '',
+    device_type VARCHAR(32) NOT NULL DEFAULT 'ANDROID',
+    platform VARCHAR(32) NOT NULL DEFAULT 'ANDROID',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at DOUBLE PRECISION NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_fcm_device_tokens_user_active ON fcm_device_tokens(user_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_fcm_device_tokens_device ON fcm_device_tokens(user_id, device_id);
+
+CREATE TABLE IF NOT EXISTS private_storage_objects (
+    id VARCHAR(64) PRIMARY KEY,
+    object_path TEXT UNIQUE NOT NULL,
+    bucket VARCHAR(255) NOT NULL,
+    category VARCHAR(64) NOT NULL,
+    owner_user_id VARCHAR(64) NOT NULL,
+    operator_id VARCHAR(64) DEFAULT '',
+    booking_id VARCHAR(64) DEFAULT '',
+    support_thread_id VARCHAR(64) DEFAULT '',
+    filename VARCHAR(255) NOT NULL,
+    content_type VARCHAR(128) NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    sha256 VARCHAR(64) DEFAULT '',
+    storage_provider VARCHAR(32) NOT NULL DEFAULT 'FIREBASE_STORAGE',
+    visibility VARCHAR(32) NOT NULL DEFAULT 'PRIVATE',
+    created_at DOUBLE PRECISION NOT NULL,
+    deleted_at DOUBLE PRECISION
+);
+
+CREATE INDEX IF NOT EXISTS idx_private_storage_owner ON private_storage_objects(owner_user_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_private_storage_operator ON private_storage_objects(operator_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_private_storage_booking ON private_storage_objects(booking_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_private_storage_category ON private_storage_objects(category, deleted_at);
+
 
 
 

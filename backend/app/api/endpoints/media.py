@@ -113,8 +113,10 @@ def _get_table_columns(c, table_name: str) -> set:
 
 def _ensure_media_table(c):
     dialect = getattr(c, "dialect", "sqlite")
-    float_type = "DOUBLE PRECISION" if dialect == "postgresql" else "REAL"
-    c.execute(f"""
+    if dialect == "postgresql":
+        # Production/PostgreSQL schema is managed exclusively by explicit SQL migrations (001-005).
+        return
+    c.execute("""
     CREATE TABLE IF NOT EXISTS media_assets (
         id TEXT PRIMARY KEY,
         public_id TEXT UNIQUE NOT NULL,
@@ -128,12 +130,12 @@ def _ensure_media_table(c):
         target_entity_type TEXT DEFAULT '',
         target_entity_id TEXT DEFAULT '',
         approved_by TEXT DEFAULT '',
-        approved_at {float_type},
+        approved_at REAL,
         rejection_reason TEXT DEFAULT '',
         filename TEXT NOT NULL,
         mime_type TEXT NOT NULL,
         size_bytes INTEGER NOT NULL DEFAULT 0,
-        created_at {float_type} NOT NULL
+        created_at REAL NOT NULL
     )
     """)
 
@@ -143,17 +145,14 @@ def _ensure_media_table(c):
         ("target_entity_type", "TEXT DEFAULT ''"),
         ("target_entity_id", "TEXT DEFAULT ''"),
         ("approved_by", "TEXT DEFAULT ''"),
-        ("approved_at", float_type),
+        ("approved_at", "REAL"),
         ("rejection_reason", "TEXT DEFAULT ''"),
     ]
 
     cols = _get_table_columns(c, "media_assets")
     for col_name, col_def in required_columns:
         if col_name not in cols:
-            if dialect == "postgresql":
-                c.execute(f"ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS {col_name} {col_def}")
-            else:
-                c.execute(f"ALTER TABLE media_assets ADD COLUMN {col_name} {col_def}")
+            c.execute(f"ALTER TABLE media_assets ADD COLUMN {col_name} {col_def}")
 
 
 def _authorize_media_upload(
