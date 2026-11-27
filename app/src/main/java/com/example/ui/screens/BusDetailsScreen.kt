@@ -508,7 +508,7 @@ fun BusDetailsScreen(
           ) {
             Text(
               if (bus.isLiveConnected) {
-                "Payment: Direct UPI (Open App & Pay) — Confirmed after bank verification"
+                "Payment: Google Pay (Direct UPI) — Confirmed after server verification"
               } else {
                 "Mode: Assisted Operator Confirmation (No upfront instant charge)"
               },
@@ -539,7 +539,7 @@ fun BusDetailsScreen(
                   guestName = passengerName,
                   guestPhone = passengerPhone,
                   amountInr = finalPayablePrice,
-                  paymentMode = "DIRECT_UPI",
+                  paymentMode = "GOOGLE_PAY_DIRECT_UPI",
                   datesSubtitleOverride = "28 Nov • Seat(s) ${seatList.joinToString(", ")} • ${bus.operator}"
                 )
                 res.onSuccess { backendRec ->
@@ -619,7 +619,7 @@ fun BusDetailsScreen(
           modifier = Modifier.testTag("pay_now_button")
         ) {
           Text(
-            if (bus.isLiveConnected) "Pay ₹$finalPayablePrice via Direct UPI" else "Submit Booking Request (₹$finalPayablePrice Indicative)",
+            if (bus.isLiveConnected) "Pay ₹$finalPayablePrice with Google Pay" else "Submit Booking Request (₹$finalPayablePrice Indicative)",
             color = Color.White,
             fontWeight = FontWeight.Bold
           )
@@ -641,7 +641,7 @@ fun BusDetailsScreen(
           RoamingRepository.holdBusSeat(bus.id, seatId, pendingBooking.userId)
         }
         pendingDirectUpiBooking = null
-        Toast.makeText(context, "Direct UPI Payment Submitted! Ref: ${txn.transactionId}", Toast.LENGTH_LONG).show()
+        Toast.makeText(context, "Google Pay payment ${txn.verificationStatus}: ${txn.transactionId}", Toast.LENGTH_LONG).show()
         onBookingConfirmed()
       },
       onDismiss = { pendingDirectUpiBooking = null }

@@ -88,6 +88,7 @@ _TABLE_PRIMARY_KEYS: Dict[str, List[str]] = {
     "payment_orders": ["order_id"],
     "fcm_device_tokens": ["id"],
     "private_storage_objects": ["id"],
+    "payment_audit_logs": ["id"],
 }
 
 # Exactly TWO approved fresh-start example destination records (no banned seeded destinations).
@@ -1580,6 +1581,31 @@ def init_db(force_ddl: bool = False, force_seed: bool = False):
             created_at REAL NOT NULL,
             verified_at REAL
         );
+
+        CREATE TABLE IF NOT EXISTS payment_audit_logs (
+            id TEXT PRIMARY KEY,
+            payment_id TEXT NOT NULL,
+            booking_id TEXT NOT NULL,
+            actor_id TEXT DEFAULT '',
+            actor_role TEXT NOT NULL DEFAULT 'SYSTEM',
+            event_type TEXT NOT NULL,
+            previous_status TEXT DEFAULT '',
+            new_status TEXT DEFAULT '',
+            details_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS system_alerts (
+            id TEXT PRIMARY KEY,
+            category TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'WARNING',
+            message TEXT NOT NULL,
+            details_json TEXT DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'UNREAD',
+            created_at REAL NOT NULL,
+            resolved_at REAL,
+            resolved_by TEXT
+        );
         """)
 
         # Non-destructive schema evolution for existing trip_requests table
@@ -1623,6 +1649,8 @@ def init_db(force_ddl: bool = False, force_seed: bool = False):
             c.execute("ALTER TABLE bookings ADD COLUMN operational_notes TEXT NOT NULL DEFAULT ''")
         if "updated_at" not in booking_cols:
             c.execute("ALTER TABLE bookings ADD COLUMN updated_at REAL")
+        if "reservation_expires_at" not in booking_cols:
+            c.execute("ALTER TABLE bookings ADD COLUMN reservation_expires_at REAL")
 
         # Non-destructive schema evolution for activities, stays, private_bus_schedules
         act_cols = {r["name"] for r in c.execute("PRAGMA table_info(activities)").fetchall()}
@@ -1710,6 +1738,44 @@ def init_db(force_ddl: bool = False, force_seed: bool = False):
             c.execute("ALTER TABLE refunds ADD COLUMN confirmation_source TEXT DEFAULT ''")
         if "gateway_confirmed_at" not in refund_cols:
             c.execute("ALTER TABLE refunds ADD COLUMN gateway_confirmed_at REAL")
+
+        # Non-destructive schema evolution for direct_upi_transactions (Migration 008 parity)
+        upi_cols = {r["name"] for r in c.execute("PRAGMA table_info(direct_upi_transactions)").fetchall()}
+        for col_name, col_ddl in (
+            ("transaction_ref", "TEXT DEFAULT ''"),
+            ("currency", "TEXT NOT NULL DEFAULT 'INR'"),
+            ("payment_app", "TEXT NOT NULL DEFAULT 'GOOGLE_PAY'"),
+            ("payment_app_package", "TEXT NOT NULL DEFAULT 'com.google.android.apps.nbu.paisa.user'"),
+            ("upi_txn_id", "TEXT DEFAULT ''"),
+            ("gpay_response_status", "TEXT DEFAULT ''"),
+            ("gpay_approval_ref_no", "TEXT DEFAULT ''"),
+            ("gpay_raw_response", "TEXT DEFAULT ''"),
+            ("verification_status", "TEXT NOT NULL DEFAULT 'PENDING_VERIFICATION'"),
+            ("initiated_at", "REAL"),
+            ("response_received_at", "REAL"),
+            ("failure_reason", "TEXT DEFAULT ''"),
+            ("reconciliation_evidence", "TEXT DEFAULT ''"),
+            ("updated_at", "REAL"),
+            ("expires_at", "REAL"),
+        ):
+            if col_name not in upi_cols:
+                c.execute(f"ALTER TABLE direct_upi_transactions ADD COLUMN {col_name} {col_ddl}")
+
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_direct_upi_transaction_ref_unique "
+            "ON direct_upi_transactions(transaction_ref) WHERE transaction_ref IS NOT NULL AND transaction_ref != ''"
+        )
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_direct_upi_verification_status "
+            "ON direct_upi_transactions(verification_status, created_at DESC)"
+        )
+        c.execute("CREATE INDEX IF NOT EXISTS idx_direct_upi_expires_at ON direct_upi_transactions(expires_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_bookings_reservation_expires ON bookings(status, reservation_expires_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_payment_audit_logs_payment ON payment_audit_logs(payment_id, created_at DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_payment_audit_logs_booking ON payment_audit_logs(booking_id, created_at DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_system_alerts_status_severity ON system_alerts(status, severity)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_system_alerts_category ON system_alerts(category)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_system_alerts_created_at ON system_alerts(created_at)")
 
         try:
             c.execute("""

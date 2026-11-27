@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -238,11 +236,13 @@ fun MembershipPlansScreen(
     }
   }
 
+  var pendingMembershipForGpay by remember { mutableStateOf<Pair<CustomerMembership, BookingRecord>?>(null) }
+
   // Checkout Dialog
   if (selectedPlanForCheckout != null) {
     val plan = selectedPlanForCheckout!!
     AlertDialog(
-      onDismissRequest = { selectedPlanForCheckout = null },
+      onDismissRequest = { if (!isProcessing) selectedPlanForCheckout = null },
       title = {
         Text("Checkout: ${plan.name}", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
       },
@@ -264,11 +264,6 @@ fun MembershipPlansScreen(
             }
           }
 
-          val defaultUpi = RoamingRepository.getActiveUpiAccount() ?: RoamingRepository.upiAccountConfigs.first()
-          val upiId = defaultUpi.upiId
-          val payeeName = defaultUpi.payeeName
-          val memRef = "MEM-${plan.id}-${System.currentTimeMillis().toString().takeLast(5)}"
-
           if (isDemoBlocked) {
             Surface(
               color = StatusRed.copy(alpha = 0.14f),
@@ -277,7 +272,7 @@ fun MembershipPlansScreen(
               modifier = Modifier.fillMaxWidth().testTag("demo_payment_blocked_banner")
             ) {
               Text(
-                "Demo Mode: Membership payment & UPI checkout are disabled.",
+                "Demo Mode: Membership payment & Google Pay checkout are disabled.",
                 fontSize = 11.sp,
                 color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
@@ -286,37 +281,16 @@ fun MembershipPlansScreen(
             }
           }
 
-          Text("Direct UPI Payment (HDFC Bank)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary)
-          Card(colors = CardDefaults.cardColors(containerColor = DarkNavySecondary)) {
+          Text("Payment Method", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary)
+          Card(
+            colors = CardDefaults.cardColors(containerColor = DarkNavySecondary),
+            border = BorderStroke(1.dp, PrimaryTeal.copy(alpha = 0.55f))
+          ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Text("UPI ID: $upiId", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = PrimaryTeal)
-              Text("Payee: $payeeName (${defaultUpi.bankName})", fontSize = 11.sp, color = TextSecondary)
-              Text("Amount: ₹${plan.priceInr}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ElectricOrange)
-              Button(
-                onClick = {
-                  if (isDemoBlocked) return@Button
-                  val upiUri = Uri.parse("upi://pay?pa=$upiId&pn=${Uri.encode(payeeName)}&am=${plan.priceInr}&tr=$memRef&tn=${Uri.encode("RoamingIQ ${plan.name}")}&cu=INR")
-                  val intent = Intent(Intent.ACTION_VIEW, upiUri)
-                  try {
-                    context.startActivity(Intent.createChooser(intent, "Open UPI App & Pay"))
-                  } catch (e: Exception) {
-                    Toast.makeText(context, "Pay ₹${plan.priceInr} to UPI ID: $upiId", Toast.LENGTH_LONG).show()
-                  }
-                },
-                enabled = !isDemoBlocked && !isProcessing,
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryTeal),
-                modifier = Modifier.fillMaxWidth().testTag("membership_open_upi_button")
-              ) {
-                Icon(Icons.Default.Launch, contentDescription = null, tint = DarkNavyBg, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                  if (isDemoBlocked) "Disabled in Demo Mode" else "Open UPI App & Pay ₹${plan.priceInr}",
-                  color = DarkNavyBg,
-                  fontWeight = FontWeight.Bold,
-                  fontSize = 12.sp
-                )
-              }
-              Text("Note: Direct UPI activations stay PAYMENT_PENDING until Admin verifies bank credit.", fontSize = 10.sp, color = TextMuted)
+              Text("Google Pay (Direct UPI)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = PrimaryTeal)
+              Text("Payee: RoamingIQ (roamingiq@ptyes)", fontSize = 11.sp, color = TextSecondary)
+              Text("Amount: ₹${plan.priceInr} INR", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ElectricOrange)
+              Text("Membership stays pending until Google Pay payment is verified on the server.", fontSize = 10.sp, color = TextMuted)
             }
           }
         }
@@ -330,36 +304,26 @@ fun MembershipPlansScreen(
               try {
                 val mem = RoamingRepository.purchaseMembership(
                   planId = plan.id,
-                  paymentMethod = "DIRECT_UPI",
+                  paymentMethod = "GOOGLE_PAY_DIRECT_UPI",
                   userId = currentUserId,
                   userUtr = ""
                 )
-                val upiRes = RoamingRepository.initiateDirectUpiWithBackend(
-                  booking = BookingRecord(
-                    bookingId = mem.id,
-                    userId = currentUserId,
-                    itemTitle = plan.name,
-                    category = "MEMBERSHIP",
-                    amountPaidInr = plan.priceInr,
-                    status = "AWAITING_UPI_VERIFICATION",
-                    date = mem.startDate,
-                    referenceNumber = mem.id,
-                    operatorId = "op_roamingiq",
-                    guestName = RoamingRepository.currentSessionUser?.displayName ?: "Traveler",
-                    itemId = plan.id,
-                    paymentMode = "DIRECT_UPI"
-                  ),
-                  itemTitleOverride = plan.name,
-                  categoryOverride = "MEMBERSHIP",
-                  planId = plan.id
+                val bookingRecord = BookingRecord(
+                  bookingId = mem.id,
+                  userId = currentUserId,
+                  itemTitle = plan.name,
+                  category = "MEMBERSHIP",
+                  amountPaidInr = plan.priceInr,
+                  status = "PAYMENT_PENDING",
+                  date = mem.startDate,
+                  referenceNumber = mem.id,
+                  operatorId = "op_roamingiq",
+                  guestName = RoamingRepository.currentSessionUser?.displayName ?: "Traveler",
+                  itemId = plan.id,
+                  paymentMode = "GOOGLE_PAY_DIRECT_UPI"
                 )
-                upiRes.onSuccess {
-                  confirmedMembership = mem
-                  selectedPlanForCheckout = null
-                  onMembershipActivated()
-                }.onFailure { err ->
-                  Toast.makeText(context, err.message ?: "Direct UPI initiation failed. Please sign in and retry.", Toast.LENGTH_LONG).show()
-                }
+                pendingMembershipForGpay = mem to bookingRecord
+                selectedPlanForCheckout = null
               } catch (e: Exception) {
                 Toast.makeText(context, e.message ?: "Purchase failed", Toast.LENGTH_SHORT).show()
               } finally {
@@ -369,20 +333,40 @@ fun MembershipPlansScreen(
           },
           enabled = !isDemoBlocked && !isProcessing,
           colors = ButtonDefaults.buttonColors(containerColor = ElectricOrange),
-          modifier = Modifier.testTag("confirm_membership_purchase_button")
+          modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_membership_purchase_button")
         ) {
           if (isProcessing) {
             CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
           } else {
-            Text(if (isDemoBlocked) "Disabled in Demo" else "Submit & Await Verification")
+            Text(if (isDemoBlocked) "Disabled in Demo" else "Pay with Google Pay")
           }
         }
       },
       dismissButton = {
-        TextButton(onClick = { selectedPlanForCheckout = null }) {
+        TextButton(
+          onClick = { selectedPlanForCheckout = null },
+          modifier = Modifier.heightIn(min = 48.dp)
+        ) {
           Text("Cancel", color = TextSecondary)
         }
       }
+    )
+  }
+
+  pendingMembershipForGpay?.let { (mem, bookingRecord) ->
+    DirectUpiPaymentDialog(
+      booking = bookingRecord,
+      itemTitleOverride = mem.planName,
+      categoryOverride = "MEMBERSHIP",
+      planId = mem.planId,
+      onPaymentSubmitted = { txn ->
+        pendingMembershipForGpay = null
+        confirmedMembership = mem.copy(
+          status = if (txn.verificationStatus == "SUCCESS") "ACTIVE" else "PAYMENT_PENDING"
+        )
+        onMembershipActivated()
+      },
+      onDismiss = { pendingMembershipForGpay = null }
     )
   }
 
@@ -396,7 +380,7 @@ fun MembershipPlansScreen(
           Icon(Icons.Default.CheckCircle, contentDescription = null, tint = StatusGreen)
           Spacer(modifier = Modifier.width(8.dp))
           Text(
-            if (mem.status == "ACTIVE") "Membership Activated!" else "Payment Submitted for Verification",
+            if (mem.status == "ACTIVE") "Membership Activated!" else "Google Pay Payment Pending Verification",
             fontWeight = FontWeight.Bold,
             fontSize = 16.sp
           )
@@ -417,14 +401,15 @@ fun MembershipPlansScreen(
               Text("✔ Lifetime Itinerary Library Entitlement activated permanently!", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = AccentGold)
             }
           } else {
-            Text("Your Direct UPI payment has been submitted. Our admin team will confirm incoming bank credit and activate your membership shortly.", fontSize = 12.sp, color = TextSecondary)
+            Text("Your Google Pay payment has been submitted and is pending verification. Your membership activates automatically once verified.", fontSize = 12.sp, color = TextSecondary)
           }
         }
       },
       confirmButton = {
         Button(
           onClick = { confirmedMembership = null },
-          colors = ButtonDefaults.buttonColors(containerColor = PrimaryTeal)
+          colors = ButtonDefaults.buttonColors(containerColor = PrimaryTeal),
+          modifier = Modifier.heightIn(min = 48.dp)
         ) {
           Text("View in Profile", color = DarkNavyBg, fontWeight = FontWeight.Bold)
         }

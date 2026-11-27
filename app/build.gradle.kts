@@ -183,21 +183,45 @@ android {
     }
 
     create("release") {
-      val ksPath = System.getenv("RELEASE_STORE_FILE") ?: keyProperties.getProperty("storeFile", "/app/applet/roamingiq-production.jks")
+      val ksPath = (
+        System.getenv("RELEASE_STORE_FILE")
+          ?: (project.findProperty("RELEASE_STORE_FILE") as? String)
+          ?: keyProperties.getProperty("storeFile")
+          ?: "${System.getProperty("user.home")}/roamingiq-signing/roamingiq-production-v2.jks"
+      ).trim()
       val ksFile = file(ksPath)
-      if (ksFile.exists()) {
-        storeFile = ksFile
-      } else {
-        val localKs = file("roamingiq-production.jks")
-        if (localKs.exists()) {
-          storeFile = localKs
-        }
+      val homeSigningKs = file("${System.getProperty("user.home")}/roamingiq-signing/roamingiq-production-v2.jks")
+      val localKs = file("roamingiq-production-v2.jks")
+      val rootKs = file("${rootProject.projectDir.absolutePath}/roamingiq-production-v2.jks")
+      val resolvedKs = when {
+        ksFile.exists() && ksFile.isFile -> ksFile
+        homeSigningKs.exists() && homeSigningKs.isFile -> homeSigningKs
+        localKs.exists() && localKs.isFile -> localKs
+        rootKs.exists() && rootKs.isFile -> rootKs
+        else -> null
       }
-      val envStorePass = System.getenv("RELEASE_STORE_PASSWORD") ?: keyProperties.getProperty("storePassword")
-      val envKeyPass = System.getenv("RELEASE_KEY_PASSWORD") ?: keyProperties.getProperty("keyPassword") ?: envStorePass
-      val envAlias = System.getenv("RELEASE_KEY_ALIAS") ?: keyProperties.getProperty("keyAlias", "upload")
+      if (resolvedKs != null && !resolvedKs.name.equals("debug.keystore", ignoreCase = true)) {
+        storeFile = resolvedKs
+      }
+      val envStorePass = (
+        System.getenv("RELEASE_STORE_PASSWORD")
+          ?: (project.findProperty("RELEASE_STORE_PASSWORD") as? String)
+          ?: keyProperties.getProperty("storePassword")
+      )?.trim()
+      val envKeyPass = (
+        System.getenv("RELEASE_KEY_PASSWORD")
+          ?: (project.findProperty("RELEASE_KEY_PASSWORD") as? String)
+          ?: keyProperties.getProperty("keyPassword")
+          ?: envStorePass
+      )?.trim()
+      val envAlias = (
+        System.getenv("RELEASE_KEY_ALIAS")
+          ?: (project.findProperty("RELEASE_KEY_ALIAS") as? String)
+          ?: keyProperties.getProperty("keyAlias")
+          ?: "roamingiq-prod-v2"
+      ).trim().ifBlank { "roamingiq-prod-v2" }
 
-      if (!envStorePass.isNullOrBlank()) {
+      if (!envStorePass.isNullOrBlank() && !envKeyPass.isNullOrBlank()) {
         storePassword = envStorePass
         keyAlias = envAlias
         keyPassword = envKeyPass
@@ -313,7 +337,13 @@ secrets {
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "CLOUDFLARE_TUNNEL_TOKEN",
-    "CLOUDFLARE_ZONE_ID"
+    "CLOUDFLARE_ZONE_ID",
+    "RELEASE_STORE_FILE",
+    "RELEASE_STORE_PASSWORD",
+    "RELEASE_KEY_PASSWORD",
+    "RELEASE_KEY_ALIAS",
+    "KEYSTORE_ENCRYPTION_KEY",
+    "KEY_BACKUP_PASSPHRASE"
   ))
 }
 
@@ -364,7 +394,8 @@ dependencies {
   implementation(libs.play.services.maps)
   implementation(libs.maps.compose)
   implementation(libs.play.services.location)
-  implementation(libs.razorpay.checkout)
+  // Razorpay Checkout SDK retired in favor of Google Pay–Only Direct UPI (roamingiq@ptyes)
+  // implementation(libs.razorpay.checkout)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
@@ -437,4 +468,80 @@ tasks.matching {
   it.name in setOf("processReleaseMainManifest", "generateReleaseBuildConfig", "assembleRelease", "bundleRelease")
 }.configureEach {
   dependsOn(verifyReleaseMapsApiKey)
+}
+
+// Fail-closed release signing guard (Permanent Production Signing Identity v2):
+// Blocks release packaging whenever RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD,
+// or RELEASE_KEY_ALIAS is missing/invalid, or if a debug keystore/alias is accidentally supplied.
+// Never falls back to debug signing and never prints secret values.
+abstract class VerifyReleaseSigningConfigTask : DefaultTask() {
+  @get:Input
+  abstract val keystorePathPresent: Property<Boolean>
+
+  @get:Input
+  abstract val keystoreFileName: Property<String>
+
+  @get:Input
+  abstract val keystoreIsDebugFile: Property<Boolean>
+
+  @get:Input
+  abstract val storePasswordPresent: Property<Boolean>
+
+  @get:Input
+  abstract val keyPasswordPresent: Property<Boolean>
+
+  @get:Input
+  abstract val keyAliasValue: Property<String>
+
+  @TaskAction
+  fun verify() {
+    val problems = mutableListOf<String>()
+    if (!keystorePathPresent.get()) {
+      problems += "Release keystore file not found (set RELEASE_STORE_FILE to the absolute path of roamingiq-production-v2.jks)."
+    }
+    if (keystoreIsDebugFile.get()) {
+      problems += "Refusing to sign a release build with a debug keystore (${keystoreFileName.get()})."
+    }
+    if (!storePasswordPresent.get()) {
+      problems += "RELEASE_STORE_PASSWORD is missing or empty."
+    }
+    if (!keyPasswordPresent.get()) {
+      problems += "RELEASE_KEY_PASSWORD is missing or empty."
+    }
+    val alias = keyAliasValue.get().trim()
+    if (alias.isBlank() || alias.equals("androiddebugkey", ignoreCase = true)) {
+      problems += "RELEASE_KEY_ALIAS is missing or set to debug alias (expected 'roamingiq-prod-v2')."
+    }
+    if (problems.isNotEmpty()) {
+      throw GradleException(
+        "RELEASE SIGNING BLOCKED (FAIL-CLOSED): Cannot package a production release APK without valid " +
+          "permanent release signing credentials for 'roamingiq-prod-v2'. " +
+          "Release builds never fall back to debug signing.\n - " + problems.joinToString("\n - ")
+      )
+    }
+    println(
+      "VERIFIED: Release signing configuration present (keystore=${keystoreFileName.get()}, alias=$alias, credentials redacted)."
+    )
+  }
+}
+
+val verifyReleaseSigningConfig by tasks.registering(VerifyReleaseSigningConfigTask::class) {
+  group = "verification"
+  description = "Fails closed if production release signing keystore or credentials are missing or point to debug signing."
+  val rel = android.signingConfigs.getByName("release")
+  val sf = rel.storeFile
+  keystorePathPresent.set(sf != null && sf.exists() && sf.isFile && sf.length() > 0L)
+  keystoreFileName.set(sf?.name ?: "(unset)")
+  keystoreIsDebugFile.set(
+    sf != null && (sf.name.equals("debug.keystore", ignoreCase = true) || sf.absolutePath.contains("debug.keystore", ignoreCase = true))
+  )
+  storePasswordPresent.set(!rel.storePassword.isNullOrBlank())
+  keyPasswordPresent.set(!rel.keyPassword.isNullOrBlank())
+  keyAliasValue.set(rel.keyAlias ?: "")
+}
+
+tasks.matching {
+  it.name in setOf("packageRelease", "assembleRelease", "bundleRelease", "validateSigningRelease")
+}.configureEach {
+  dependsOn(verifyReleaseSigningConfig)
 }

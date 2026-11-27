@@ -23,11 +23,22 @@ local.properties
 debug.keystore
 key.properties
 **/key.properties
+signing.properties
+**/signing.properties
 *.key
 .keystore_backup.key
+*.pass
+*.password
+*.secret
+*passphrase*
 
 *.jks
 *.keystore
+*.p12
+*.pfx
+roamingiq-production-v2.jks
+roamingiq-production-v2.jks.enc
+roamingiq-production-v2.jks.base64
 *.apk
 !apk_downloads/*.apk
 !public/apk_downloads/*.apk

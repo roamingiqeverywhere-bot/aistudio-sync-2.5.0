@@ -315,7 +315,7 @@ data class BackendDirectUpiReconcileRequest(
     val transaction_id: String,
     val utr_number: String,
     val credited_amount_inr: Int,
-    val merchant_upi_id: String = "wanve.akash.63-2@okhdfcbank",
+    val merchant_upi_id: String = "roamingiq@ptyes",
     val bank_source: String = "BANK_RECONCILIATION_WEBHOOK",
     val notes: String = ""
 )
@@ -408,6 +408,174 @@ data class BackendRazorpayVerifyResponse(
     val mode: String = "",
     val category: String = "",
     val duplicate_prevented: Boolean = false
+)
+
+// Google Pay–Only Direct UPI DTOs (/api/payments/upi/* & /api/admin/payments/*)
+data class BackendGooglePayUpiInitiateRequest(
+    val booking_id: String,
+    val amount_inr: Int? = null,
+    val item_title: String? = null,
+    val category: String? = null,
+    val plan_id: String? = null,
+    val force_new_attempt: Boolean = false
+)
+
+data class BackendGooglePayUpiInitiateResponse(
+    val status: String = "INITIATED",
+    val verification_status: String = "INITIATED",
+    val booking_status: String = "PAYMENT_PENDING",
+    val payment_id: String = "",
+    val transaction_id: String = "",
+    val booking_id: String = "",
+    val transaction_ref: String = "",
+    val reference_number: String = "",
+    val merchant_vpa: String = "roamingiq@ptyes",
+    val payee_name: String = "RoamingIQ",
+    val amount_inr: Int = 0,
+    val currency: String = "INR",
+    val payment_app: String = "GOOGLE_PAY",
+    val payment_app_package: String = "com.google.android.apps.nbu.paisa.user",
+    val upi_intent_uri: String = "",
+    val initiated_at: Double = 0.0,
+    val expires_at: Double? = null,
+    val verification_automated: Boolean = false,
+    val message: String = ""
+)
+
+data class BackendGooglePayUpiResponseRequest(
+    val payment_id: String,
+    val transaction_ref: String,
+    val status: String,
+    val upi_txn_id: String = "",
+    val approval_ref_no: String = "",
+    val response_code: String = "",
+    val amount: String? = null,
+    val raw_response: String = "",
+    val failure_reason: String = ""
+)
+
+data class BackendGooglePayPaymentDto(
+    val payment_id: String = "",
+    val transaction_id: String = "",
+    val booking_id: String = "",
+    val user_id: String = "",
+    val customer_name: String = "",
+    val transaction_ref: String = "",
+    val reference_number: String = "",
+    val merchant_vpa: String = "roamingiq@ptyes",
+    val upi_id: String = "roamingiq@ptyes",
+    val payee_name: String = "RoamingIQ",
+    val amount_inr: Int = 0,
+    val currency: String = "INR",
+    val payment_app: String = "GOOGLE_PAY",
+    val payment_app_package: String = "com.google.android.apps.nbu.paisa.user",
+    val upi_txn_id: String = "",
+    val utr_number: String = "",
+    val gpay_response_status: String = "",
+    val gpay_approval_ref_no: String = "",
+    val status: String = "",
+    val verification_status: String = "PENDING_VERIFICATION",
+    val booking_status: String? = null,
+    val item_title: String? = null,
+    val category: String? = null,
+    val failure_reason: String = "",
+    val reconciliation_evidence: String = "",
+    val verified_by: String = "",
+    val admin_notes: String = "",
+    val initiated_at: Double? = null,
+    val response_received_at: Double? = null,
+    val verified_at: Double? = null,
+    val expires_at: Double? = null,
+    val created_at: Double? = null,
+    val updated_at: Double? = null,
+    val invoice_number: String? = null,
+    val verification_automated: Boolean = false,
+    val duplicate_prevented: Boolean = false,
+    val message: String = ""
+)
+
+data class BackendBookingPaymentStatusResponse(
+    val booking_id: String = "",
+    val booking_status: String = "",
+    val payment_mode: String = "",
+    val amount_inr: Int = 0,
+    val verification_status: String = "INITIATED",
+    val payment_id: String? = null,
+    val transaction_ref: String? = null,
+    val merchant_vpa: String = "roamingiq@ptyes",
+    val payee_name: String = "RoamingIQ",
+    val latest_payment: BackendGooglePayPaymentDto? = null,
+    val invoice_number: String? = null,
+    val verification_automated: Boolean = false
+)
+
+data class BackendLegacyRazorpayOrderDto(
+    val order_id: String = "",
+    val booking_id: String = "",
+    val user_id: String = "",
+    val gateway: String = "RAZORPAY",
+    val amount_inr: Int = 0,
+    val currency: String = "INR",
+    val status: String = "",
+    val payment_id: String? = null,
+    val mode: String = "",
+    val created_at: Double = 0.0,
+    val verified_at: Double? = null
+)
+
+data class BackendAdminGooglePayListResponse(
+    val status: String = "",
+    val merchant_vpa: String = "roamingiq@ptyes",
+    val payee_name: String = "RoamingIQ",
+    val payment_app_package: String = "com.google.android.apps.nbu.paisa.user",
+    val reconciliation_configured: Boolean = false,
+    val transactions: List<BackendGooglePayPaymentDto> = emptyList(),
+    val legacy_razorpay_orders: List<BackendLegacyRazorpayOrderDto> = emptyList()
+)
+
+data class BackendAdminGooglePayReconcileRequest(
+    val action: String = "APPROVE",
+    val verification_evidence: String,
+    val utr_number: String? = null,
+    val credited_amount_inr: Int? = null,
+    val merchant_vpa: String? = "roamingiq@ptyes",
+    val notes: String = ""
+)
+
+data class BackendAdminGooglePayReconcileResponse(
+    val payment_id: String = "",
+    val transaction_id: String = "",
+    val booking_id: String = "",
+    val transaction_ref: String = "",
+    val verification_status: String = "",
+    val booking_status: String? = null,
+    val upi_txn_id: String = "",
+    val utr_number: String = "",
+    val reconciliation_evidence: String = "",
+    val verified_by: String = "",
+    val message: String = "",
+    val booking: BackendBookingRecord? = null,
+    val invoice: BackendInvoiceRecord? = null,
+    val ledger_entry: BackendFinancialLedgerEntryDto? = null,
+    val membership_entitlement: BackendMembershipEntitlementDto? = null
+)
+
+data class BackendPaymentAuditLogDto(
+    val id: String = "",
+    val payment_id: String = "",
+    val booking_id: String = "",
+    val actor_id: String = "",
+    val actor_role: String = "",
+    val event_type: String = "",
+    val previous_status: String = "",
+    val new_status: String = "",
+    val details_json: String = "",
+    val created_at: Double = 0.0
+)
+
+data class BackendAdminPaymentAuditHistoryResponse(
+    val payment_id: String = "",
+    val audit_logs: List<BackendPaymentAuditLogDto> = emptyList()
 )
 
 // ==========================================
@@ -1988,6 +2156,51 @@ interface RoamingAuthoritativeApi {
         @Header("Authorization") token: String,
         @Body request: BackendRazorpayVerifyRequest
     ): BackendRazorpayVerifyResponse
+
+    // Google Pay–Only Direct UPI Endpoints (/api/payments/upi/* & /api/admin/payments/*)
+    @POST("api/payments/upi/initiate")
+    suspend fun initiateGooglePayUpi(
+        @Header("Authorization") token: String,
+        @Body request: BackendGooglePayUpiInitiateRequest
+    ): BackendGooglePayUpiInitiateResponse
+
+    @POST("api/payments/upi/response")
+    suspend fun submitGooglePayUpiResponse(
+        @Header("Authorization") token: String,
+        @Body request: BackendGooglePayUpiResponseRequest
+    ): BackendGooglePayPaymentDto
+
+    @GET("api/payments/{payment_id}/status")
+    suspend fun getGooglePayPaymentStatus(
+        @Header("Authorization") token: String,
+        @Path("payment_id") paymentId: String
+    ): BackendGooglePayPaymentDto
+
+    @GET("api/bookings/{booking_id}/payment-status")
+    suspend fun getBookingPaymentStatus(
+        @Header("Authorization") token: String,
+        @Path("booking_id") bookingId: String
+    ): BackendBookingPaymentStatusResponse
+
+    @GET("api/admin/payments/upi")
+    suspend fun adminListGooglePayUpiPayments(
+        @Header("Authorization") token: String,
+        @Query("verification_status") verificationStatus: String? = null,
+        @Query("include_legacy") includeLegacy: Boolean = true
+    ): BackendAdminGooglePayListResponse
+
+    @GET("api/admin/payments/{payment_id}/audit-history")
+    suspend fun adminGetPaymentAuditHistory(
+        @Header("Authorization") token: String,
+        @Path("payment_id") paymentId: String
+    ): BackendAdminPaymentAuditHistoryResponse
+
+    @POST("api/admin/payments/{payment_id}/reconcile")
+    suspend fun adminReconcileGooglePayPayment(
+        @Header("Authorization") token: String,
+        @Path("payment_id") paymentId: String,
+        @Body request: BackendAdminGooglePayReconcileRequest
+    ): BackendAdminGooglePayReconcileResponse
 
     // Trips, AI Planner & Saved Itineraries
     @POST("api/v1/trips/requests")

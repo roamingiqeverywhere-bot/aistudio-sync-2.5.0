@@ -190,10 +190,13 @@ class TestApiStartupAndRoutes(unittest.IsolatedAsyncioTestCase):
                 root_html = await main_mod.landing_page()
                 self.assertIn("RoamingIQ", root_html)
 
-            # Verify CORS middleware and all 23 routers were wired (including Itineraries, Excel CMS & Private Storage)
+            # Verify CORS middleware and all 24 routers were wired (23 on /api/v1 + google_pay_upi on /api)
             if shims:
-                self.assertEqual(len(main_mod.app.included_routers), 23)
-                self.assertTrue(all(prefix == "/api/v1" for _, prefix in main_mod.app.included_routers))
+                self.assertEqual(len(main_mod.app.included_routers), 24)
+                v1_routers = [r for r, prefix in main_mod.app.included_routers if prefix == "/api/v1"]
+                api_routers = [r for r, prefix in main_mod.app.included_routers if prefix == "/api"]
+                self.assertEqual(len(v1_routers), 23)
+                self.assertEqual(len(api_routers), 1)
                 self.assertTrue(any(cls.__name__ == "ShimCORSMiddleware" for cls, _ in main_mod.app.middleware_calls))
                 self.assertIn(("GET", "/health"), main_mod.app.routes)
                 self.assertIn(("GET", "/"), main_mod.app.routes)

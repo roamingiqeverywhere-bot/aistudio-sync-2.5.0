@@ -49,6 +49,8 @@ fun AdminPortalScreen(onBack: () -> Unit) {
   val isAdmin = RoamingRepository.currentSessionRole in setOf("ADMIN", "SUPERADMIN")
 
   val directUpiTxns by RoamingRepository.directUpiTransactionsFlow.collectAsState()
+  val legacyRazorpayOrders by RoamingRepository.legacyRazorpayOrdersFlow.collectAsState()
+  val selectedAuditLogs by RoamingRepository.selectedPaymentAuditLogsFlow.collectAsState()
   val adminOperators by RoamingRepository.operatorsFlow.collectAsState()
   val adminBookings by RoamingRepository.bookingsFlow.collectAsState()
   val adminPackages by RoamingRepository.packagesFlow.collectAsState()
@@ -60,6 +62,11 @@ fun AdminPortalScreen(onBack: () -> Unit) {
   var reconciliationConfigured by remember { mutableStateOf<Boolean?>(null) }
   var upiQueueError by remember { mutableStateOf<String?>(null) }
   var reconcilingTxnId by remember { mutableStateOf<String?>(null) }
+  var selectedUpiFilter by remember { mutableStateOf("ALL") }
+  var verificationEvidenceInputs by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+  var utrOverrideInputs by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+  var auditDialogPaymentId by remember { mutableStateOf<String?>(null) }
+  var isLoadingAuditHistory by remember { mutableStateOf(false) }
   var updatingOperatorId by remember { mutableStateOf<String?>(null) }
   var mutatingPackageId by remember { mutableStateOf<String?>(null) }
   var platformCommission by remember { mutableIntStateOf(RoamingRepository.platformSettings.defaultCommissionRate) }
@@ -114,8 +121,8 @@ fun AdminPortalScreen(onBack: () -> Unit) {
     } else if (isAdmin && selectedTab == 108) {
       isRefreshingUpiQueue = true
       upiQueueError = null
-      RoamingRepository.fetchDirectUpiQueueFromBackend()
-        .onSuccess { (configured, _) -> reconciliationConfigured = configured }
+      RoamingRepository.fetchAdminGooglePayQueueWithBackend()
+        .onSuccess { resp -> reconciliationConfigured = resp.reconciliation_configured }
         .onFailure { upiQueueError = it.message }
       RoamingRepository.fetchFinancialLedgerFromBackend()
       isRefreshingUpiQueue = false
@@ -1614,7 +1621,7 @@ fun AdminPortalScreen(onBack: () -> Unit) {
           }
         }
 
-        108 -> { // PAYMENTS & UPI MANAGEMENT
+        108 -> { // PAYMENTS & GOOGLE PAY DIRECT UPI RECONCILIATION
           item {
             Card(
               shape = RoundedCornerShape(14.dp),
@@ -1624,21 +1631,32 @@ fun AdminPortalScreen(onBack: () -> Unit) {
             ) {
               Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                  Column {
-                    Text("Direct UPI Reconciliation & Bank Ledger", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
-                    Text("UTR Verification Queue, Bank Feeds & UPI Account Settings", fontSize = 11.sp, color = TextSecondary)
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text("Google Pay Direct UPI & Reconciliation", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
+                    Text("Payee Verification Queue, Audit Logs & Historical Legacy Orders", fontSize = 11.sp, color = TextSecondary)
                   }
                   Surface(color = StatusGreen.copy(alpha = 0.15f), shape = RoundedCornerShape(6.dp)) {
-                    Text("Direct UPI Active", color = StatusGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    Text("Google Pay UPI", color = StatusGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                   }
                 }
                 HorizontalDivider(color = CardBorder)
 
-                val activeUpi = RoamingRepository.getActiveUpiAccount()
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = PrimaryTeal, modifier = Modifier.size(18.dp))
-                    Text("Default Payee: ${activeUpi?.upiId ?: "wanve.akash.63-2@okhdfcbank"} (${activeUpi?.payeeName ?: "Akash Wanve"})", fontSize = 12.sp, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                    Column {
+                      Text(
+                        "Merchant VPA: ${GooglePayDirectUpiManager.MERCHANT_VPA} (${GooglePayDirectUpiManager.MERCHANT_PAYEE_NAME})",
+                        fontSize = 12.sp,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold
+                      )
+                      Text(
+                        "Package: ${GooglePayDirectUpiManager.GOOGLE_PAY_PACKAGE}",
+                        fontSize = 10.sp,
+                        color = TextMuted
+                      )
+                    }
                   }
                   Surface(color = PrimaryTeal.copy(alpha = 0.2f), shape = RoundedCornerShape(4.dp)) {
                     Text("Primary", color = PrimaryTeal, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(4.dp))
@@ -1648,14 +1666,16 @@ fun AdminPortalScreen(onBack: () -> Unit) {
             }
           }
 
-          // Direct UPI Verification Queue Header
+          // Reconciliation Queue Header, Status & Filter Chips
           item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Bank Reconciliation Queue", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
+                Text("Payment Verification Queue", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                   Surface(color = AccentOrange.copy(alpha = 0.2f), shape = RoundedCornerShape(6.dp)) {
-                    val pendingCount = directUpiTxns.count { it.status == "AWAITING_VERIFICATION" }
+                    val pendingCount = directUpiTxns.count {
+                      it.verificationStatus.uppercase() in setOf("PENDING_VERIFICATION", "MANUAL_REVIEW") || it.status == "AWAITING_VERIFICATION"
+                    }
                     Text("$pendingCount Pending", color = AccentOrange, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                   }
                   OutlinedButton(
@@ -1663,30 +1683,53 @@ fun AdminPortalScreen(onBack: () -> Unit) {
                       isRefreshingUpiQueue = true
                       upiQueueError = null
                       adminScope.launch {
-                        RoamingRepository.fetchDirectUpiQueueFromBackend()
-                          .onSuccess { (configured, _) -> reconciliationConfigured = configured }
+                        RoamingRepository.fetchAdminGooglePayQueueWithBackend(
+                          verificationStatusFilter = selectedUpiFilter.takeIf { it != "ALL" && it != "LEGACY" }
+                        )
+                          .onSuccess { resp -> reconciliationConfigured = resp.reconciliation_configured }
                           .onFailure { upiQueueError = it.message }
                         RoamingRepository.fetchFinancialLedgerFromBackend()
                         isRefreshingUpiQueue = false
                       }
                     },
                     enabled = !isRefreshingUpiQueue,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin_upi_refresh_button")
                   ) {
                     Text(if (isRefreshingUpiQueue) "Syncing..." else "Refresh", fontSize = 11.sp, color = PrimaryTeal)
                   }
                 }
               }
 
+              val filterOptions = listOf(
+                "ALL" to "All",
+                "PENDING_VERIFICATION" to "Pending Verification",
+                "SUCCESS" to "Successful",
+                "FAILED" to "Failed",
+                "CANCELLED" to "Cancelled",
+                "MANUAL_REVIEW" to "Manual Review",
+                "LEGACY" to "Legacy"
+              )
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(filterOptions, key = { it.first }) { (key, label) ->
+                  FilterChip(
+                    selected = selectedUpiFilter == key,
+                    onClick = { selectedUpiFilter = key },
+                    label = { Text(label, fontSize = 11.sp) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin_upi_filter_$key")
+                  )
+                }
+              }
+
               val webhookStatusColor = when (reconciliationConfigured) {
                 true -> StatusGreen
-                false -> StatusRed
+                false -> AccentOrange
                 null -> AccentOrange
               }
               val webhookStatusText = when (reconciliationConfigured) {
-                true -> "Authoritative Bank Reconciliation Webhook: CONFIGURED (HMAC-SHA256)"
-                false -> "Authoritative Bank Reconciliation Webhook: NOT CONFIGURED — Transactions remain AWAITING_VERIFICATION"
-                null -> "Direct UPI settlement is automated via backend bank webhook only."
+                true -> "Automated Bank Verification: CONFIGURED (HMAC-SHA256) — Admin manual reconciliation also requires evidence."
+                false -> "Automated Bank Verification: NOT CONFIGURED — Transactions stay PENDING_VERIFICATION until Admin reconciles with bank evidence."
+                null -> "Direct UPI payments remain pending until Admin verifies bank credit evidence or signed bank webhook settles."
               }
               Surface(
                 color = webhookStatusColor.copy(alpha = 0.12f),
@@ -1710,117 +1753,250 @@ fun AdminPortalScreen(onBack: () -> Unit) {
             }
           }
 
-          val pendingUpiTxns = directUpiTxns.filter { it.status == "AWAITING_VERIFICATION" }
-          if (pendingUpiTxns.isEmpty()) {
-            item {
-              Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = DarkNavyCard),
-                border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-              ) {
-                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                  Text("No pending Direct UPI payments awaiting bank reconciliation.", color = TextSecondary, fontSize = 13.sp)
+          if (selectedUpiFilter != "LEGACY") {
+            val filteredTxns = directUpiTxns.filter { txn ->
+              val vStatus = txn.verificationStatus.ifBlank {
+                when (txn.status) {
+                  "VERIFIED" -> "SUCCESS"
+                  "REJECTED" -> "FAILED"
+                  else -> "PENDING_VERIFICATION"
+                }
+              }.uppercase()
+              selectedUpiFilter == "ALL" || vStatus == selectedUpiFilter
+            }
+            if (filteredTxns.isEmpty()) {
+              item {
+                Card(
+                  shape = RoundedCornerShape(12.dp),
+                  colors = CardDefaults.cardColors(containerColor = DarkNavyCard),
+                  border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                ) {
+                  Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text("No Google Pay Direct UPI transactions match filter '$selectedUpiFilter'.", color = TextSecondary, fontSize = 13.sp)
+                  }
                 }
               }
-            }
-          } else {
-            items(pendingUpiTxns, key = { it.transactionId }) { txn ->
-              Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = DarkNavyCard),
-                border = androidx.compose.foundation.BorderStroke(1.dp, AccentOrange.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth().testTag("pending_upi_txn_${txn.transactionId}")
-              ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column {
-                      Text("Txn: ${txn.transactionId}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
-                      Text("Booking Ref: ${txn.bookingId} • Customer: ${txn.customerName}", fontSize = 11.sp, color = TextSecondary)
-                    }
-                    Text("₹${txn.amountInr}", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = PrimaryTeal)
+            } else {
+              items(filteredTxns, key = { it.transactionId }) { txn ->
+                val vStatus = txn.verificationStatus.ifBlank {
+                  when (txn.status) {
+                    "VERIFIED" -> "SUCCESS"
+                    "REJECTED" -> "FAILED"
+                    else -> "PENDING_VERIFICATION"
                   }
+                }.uppercase()
+                val isActionable = vStatus in setOf("PENDING_VERIFICATION", "MANUAL_REVIEW", "INITIATED")
+                val statusColor = when (vStatus) {
+                  "SUCCESS" -> StatusGreen
+                  "FAILED", "CANCELLED", "EXPIRED" -> StatusRed
+                  else -> AccentOrange
+                }
+                val currentEvidence = verificationEvidenceInputs[txn.transactionId] ?: txn.reconciliationEvidence
+                val currentUtr = utrOverrideInputs[txn.transactionId] ?: txn.upiTxnId.ifBlank { txn.userSubmittedUtr }
 
-                  Text("UPI Account: ${txn.upiIdUsed} (${txn.payeeName})", fontSize = 11.sp, color = TextMuted)
-
-                  Surface(
-                    color = AccentOrange.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                  ) {
-                    Text(
-                      "Status: AWAITING_UPI_VERIFICATION — Verify bank credit UTR below to atomically settle booking, invoice & ledger.",
-                      fontSize = 11.sp,
-                      color = AccentOrange,
-                      modifier = Modifier.padding(8.dp)
-                    )
-                  }
-
-                  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                      onClick = {
-                        reconcilingTxnId = txn.transactionId
-                        upiQueueError = null
-                        adminScope.launch {
-                          val result = RoamingRepository.adminVerifyDirectUpiWithBackend(
-                            transactionId = txn.transactionId,
-                            action = "APPROVE",
-                            utrNumber = txn.userSubmittedUtr.ifBlank { txn.referenceNumber },
-                            creditedAmountInr = txn.amountInr,
-                            notes = "Verified in Admin Portal"
-                          )
-                          result
-                            .onSuccess { resp ->
-                              Toast.makeText(context, resp.message.ifBlank { "Verified & settled on backend" }, Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure { err ->
-                              val msg = err.message ?: "Backend UPI verification failed"
-                              upiQueueError = msg
-                              Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                            }
-                          reconcilingTxnId = null
+                Card(
+                  shape = RoundedCornerShape(12.dp),
+                  colors = CardDefaults.cardColors(containerColor = DarkNavyCard),
+                  border = androidx.compose.foundation.BorderStroke(1.dp, statusColor.copy(alpha = 0.5f)),
+                  modifier = Modifier.fillMaxWidth().testTag("admin_upi_txn_${txn.transactionId}")
+                ) {
+                  Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text("Payment: ${txn.transactionId}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                        Text("Booking: ${txn.bookingId} • Customer: ${txn.customerName}", fontSize = 11.sp, color = TextSecondary)
+                        if (txn.transactionRef.isNotBlank()) {
+                          Text("Txn Ref: ${txn.transactionRef} • GPay: ${txn.gpayResponseStatus.ifBlank { "AWAITING" }}", fontSize = 10.sp, color = TextMuted)
                         }
-                      },
-                      enabled = reconcilingTxnId != txn.transactionId,
-                      colors = ButtonDefaults.buttonColors(containerColor = PrimaryTeal),
-                      modifier = Modifier.weight(1f).testTag("admin_reconcile_upi_${txn.transactionId}")
-                    ) {
-                      Text(
-                        if (reconcilingTxnId == txn.transactionId) "Verifying..." else "Verify & Settle",
-                        fontSize = 11.sp,
-                        color = DarkNavyBg,
-                        fontWeight = FontWeight.Bold
+                      }
+                      Column(horizontalAlignment = Alignment.End) {
+                        Text("₹${txn.amountInr}", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = PrimaryTeal)
+                        Surface(color = statusColor.copy(alpha = 0.16f), shape = RoundedCornerShape(4.dp)) {
+                          Text(vStatus, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = statusColor, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        }
+                      }
+                    }
+
+                    Text(
+                      "Payee: ${txn.upiIdUsed} (${txn.payeeName}) • UPI Txn ID: ${txn.upiTxnId.ifBlank { txn.userSubmittedUtr.ifBlank { "—" } }}",
+                      fontSize = 11.sp,
+                      color = TextMuted
+                    )
+                    if (txn.reconciliationEvidence.isNotBlank()) {
+                      Text("Evidence: ${txn.reconciliationEvidence}", fontSize = 11.sp, color = PrimaryTeal)
+                    }
+                    if (!txn.verifiedBy.isNullOrBlank()) {
+                      Text("Verified by: ${txn.verifiedBy}", fontSize = 11.sp, color = StatusGreen)
+                    }
+
+                    if (isActionable) {
+                      OutlinedTextField(
+                        value = currentEvidence,
+                        onValueChange = { verificationEvidenceInputs = verificationEvidenceInputs + (txn.transactionId to it) },
+                        label = { Text("Verification Evidence (Bank Ref / Statement Note) *") },
+                        placeholder = { Text("e.g. HDFC stmt credit RRN 431298765432") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_reconcile_evidence_${txn.transactionId}")
                       )
+                      OutlinedTextField(
+                        value = currentUtr,
+                        onValueChange = { utrOverrideInputs = utrOverrideInputs + (txn.transactionId to it.uppercase()) },
+                        label = { Text("Bank UTR / UPI Txn ID (Optional Override)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_reconcile_utr_${txn.transactionId}")
+                      )
+
+                      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                          onClick = {
+                            reconcilingTxnId = txn.transactionId
+                            upiQueueError = null
+                            adminScope.launch {
+                              val res = RoamingRepository.reconcileAdminGooglePayWithBackend(
+                                paymentId = txn.transactionId,
+                                action = "APPROVE",
+                                verificationEvidence = currentEvidence,
+                                utrNumber = currentUtr.takeIf { it.isNotBlank() },
+                                creditedAmountInr = txn.amountInr,
+                                notes = "Verified in Admin Portal"
+                              )
+                              res.onSuccess {
+                                Toast.makeText(context, it.message.ifBlank { "Verified & booking confirmed." }, Toast.LENGTH_SHORT).show()
+                              }.onFailure { err ->
+                                val msg = err.message ?: "Admin verification failed"
+                                upiQueueError = msg
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                              }
+                              reconcilingTxnId = null
+                            }
+                          },
+                          enabled = reconcilingTxnId != txn.transactionId && currentEvidence.trim().length >= 6,
+                          colors = ButtonDefaults.buttonColors(containerColor = PrimaryTeal),
+                          modifier = Modifier.weight(1.2f).heightIn(min = 48.dp).testTag("admin_reconcile_approve_${txn.transactionId}")
+                        ) {
+                          Text(
+                            if (reconcilingTxnId == txn.transactionId) "Verifying..." else "Verify & Confirm Paid",
+                            fontSize = 11.sp,
+                            color = DarkNavyBg,
+                            fontWeight = FontWeight.Bold
+                          )
+                        }
+
+                        OutlinedButton(
+                          onClick = {
+                            reconcilingTxnId = txn.transactionId
+                            upiQueueError = null
+                            adminScope.launch {
+                              val res = RoamingRepository.reconcileAdminGooglePayWithBackend(
+                                paymentId = txn.transactionId,
+                                action = "MANUAL_REVIEW",
+                                verificationEvidence = currentEvidence.ifBlank { "Escalated for bank statement review" },
+                                notes = "Marked Manual Review in Admin Portal"
+                              )
+                              res.onSuccess {
+                                Toast.makeText(context, it.message.ifBlank { "Marked for manual review." }, Toast.LENGTH_SHORT).show()
+                              }.onFailure { err ->
+                                upiQueueError = err.message
+                              }
+                              reconcilingTxnId = null
+                            }
+                          },
+                          enabled = reconcilingTxnId != txn.transactionId,
+                          border = androidx.compose.foundation.BorderStroke(1.dp, AccentOrange),
+                          modifier = Modifier.weight(0.9f).heightIn(min = 48.dp).testTag("admin_reconcile_manual_${txn.transactionId}")
+                        ) {
+                          Text("Manual Review", fontSize = 10.sp, color = AccentOrange, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                          onClick = {
+                            reconcilingTxnId = txn.transactionId
+                            upiQueueError = null
+                            adminScope.launch {
+                              val res = RoamingRepository.reconcileAdminGooglePayWithBackend(
+                                paymentId = txn.transactionId,
+                                action = "REJECT",
+                                verificationEvidence = currentEvidence.ifBlank { "Credit not found in merchant bank feed" },
+                                notes = "Rejected in Admin Portal"
+                              )
+                              res.onSuccess {
+                                Toast.makeText(context, it.message.ifBlank { "Marked payment failed." }, Toast.LENGTH_SHORT).show()
+                              }.onFailure { err ->
+                                upiQueueError = err.message
+                              }
+                              reconcilingTxnId = null
+                            }
+                          },
+                          enabled = reconcilingTxnId != txn.transactionId,
+                          border = androidx.compose.foundation.BorderStroke(1.dp, StatusRed),
+                          modifier = Modifier.weight(0.8f).heightIn(min = 48.dp).testTag("admin_reconcile_reject_${txn.transactionId}")
+                        ) {
+                          Text("Mark Failed", fontSize = 10.sp, color = StatusRed, fontWeight = FontWeight.Bold)
+                        }
+                      }
                     }
 
                     OutlinedButton(
                       onClick = {
-                        reconcilingTxnId = txn.transactionId
-                        upiQueueError = null
+                        auditDialogPaymentId = txn.transactionId
+                        isLoadingAuditHistory = true
                         adminScope.launch {
-                          val result = RoamingRepository.adminVerifyDirectUpiWithBackend(
-                            transactionId = txn.transactionId,
-                            action = "REJECT",
-                            notes = "UTR not matched in bank statement"
-                          )
-                          result
-                            .onSuccess { resp ->
-                              Toast.makeText(context, resp.message.ifBlank { "Payment rejected" }, Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure { err ->
-                              val msg = err.message ?: "Reject failed"
-                              upiQueueError = msg
-                              Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                            }
-                          reconcilingTxnId = null
+                          RoamingRepository.fetchAdminPaymentAuditHistoryWithBackend(txn.transactionId)
+                          isLoadingAuditHistory = false
                         }
                       },
-                      enabled = reconcilingTxnId != txn.transactionId,
-                      border = androidx.compose.foundation.BorderStroke(1.dp, StatusRed),
-                      modifier = Modifier.weight(0.7f).testTag("admin_reject_upi_${txn.transactionId}")
+                      border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+                      modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("admin_audit_history_${txn.transactionId}")
                     ) {
-                      Text("Reject", fontSize = 11.sp, color = StatusRed, fontWeight = FontWeight.Bold)
+                      Icon(Icons.Default.History, contentDescription = "View payment audit history", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                      Spacer(modifier = Modifier.width(6.dp))
+                      Text("View Payment Audit History", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
                     }
+                  }
+                }
+              }
+            }
+          }
+
+          // Historical Legacy Razorpay Orders (Preserved Read-Only)
+          if (selectedUpiFilter == "ALL" || selectedUpiFilter == "LEGACY") {
+            item {
+              Text("Historical Razorpay Orders (Preserved Legacy)", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+            }
+            if (legacyRazorpayOrders.isEmpty()) {
+              item {
+                Card(
+                  shape = RoundedCornerShape(10.dp),
+                  colors = CardDefaults.cardColors(containerColor = DarkNavyCard),
+                  border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+                  modifier = Modifier.fillMaxWidth()
+                ) {
+                  Text(
+                    "No legacy Razorpay order records returned for this query.",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(14.dp)
+                  )
+                }
+              }
+            } else {
+              items(legacyRazorpayOrders, key = { it.order_id }) { order ->
+                Card(
+                  shape = RoundedCornerShape(10.dp),
+                  colors = CardDefaults.cardColors(containerColor = DarkNavyCard),
+                  border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+                  modifier = Modifier.fillMaxWidth().testTag("legacy_razorpay_order_${order.order_id}")
+                ) {
+                  Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                      Text("Order: ${order.order_id}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TextPrimary)
+                      Surface(color = PrimaryTeal.copy(alpha = 0.14f), shape = RoundedCornerShape(4.dp)) {
+                        Text("HISTORICAL RAZORPAY", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = PrimaryTeal, modifier = Modifier.padding(4.dp))
+                      }
+                    }
+                    Text("Booking: ${order.booking_id} • ₹${order.amount_inr} ${order.currency} • Status: ${order.status}", fontSize = 11.sp, color = TextSecondary)
+                    order.payment_id?.let { Text("Razorpay Payment ID: $it", fontSize = 10.sp, color = TextMuted) }
                   }
                 }
               }
@@ -1853,32 +2029,6 @@ fun AdminPortalScreen(onBack: () -> Unit) {
                 Text("Payee Name: ${upi.payeeName}", fontSize = 12.sp, color = TextSecondary)
                 Text("Bank: ${upi.bankName} (${upi.accountType})", fontSize = 11.sp, color = TextMuted)
                 Text("Instructions: ${upi.paymentInstructions}", fontSize = 11.sp, color = TextMuted)
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                  if (!upi.isDefault) {
-                    Button(
-                      onClick = {
-                        RoamingRepository.setDefaultUpiAccount(upi.id, "ADMIN")
-                        Toast.makeText(context, "Set '${upi.upiId}' as default UPI account", Toast.LENGTH_SHORT).show()
-                      },
-                      colors = ButtonDefaults.buttonColors(containerColor = PrimaryTeal),
-                      modifier = Modifier.height(32.dp)
-                    ) {
-                      Text("Set Default", color = DarkNavyBg, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                  }
-                  OutlinedButton(
-                    onClick = {
-                      upi.isActive = !upi.isActive
-                      RoamingRepository.updateUpiAccount(upi, "ADMIN")
-                      Toast.makeText(context, "UPI account ${upi.upiId} active: ${upi.isActive}", Toast.LENGTH_SHORT).show()
-                    },
-                    border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
-                    modifier = Modifier.height(32.dp)
-                  ) {
-                    Text(if (upi.isActive) "Disable" else "Enable", fontSize = 11.sp, color = TextSecondary)
-                  }
-                }
               }
             }
           }
@@ -2324,6 +2474,65 @@ fun AdminPortalScreen(onBack: () -> Unit) {
       editingActivity = targetActivityForEdit,
       onDismiss = { showAddActivityDialog = false },
       onSaved = { showAddActivityDialog = false }
+    )
+  }
+
+  // PAYMENT AUDIT HISTORY DIALOG
+  if (auditDialogPaymentId != null) {
+    AlertDialog(
+      onDismissRequest = { auditDialogPaymentId = null },
+      containerColor = DarkNavyCard,
+      title = {
+        Text(
+          "Payment Audit History (${auditDialogPaymentId})",
+          fontWeight = FontWeight.Bold,
+          fontSize = 15.sp,
+          color = TextPrimary
+        )
+      },
+      text = {
+        Column(
+          modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          if (isLoadingAuditHistory) {
+            CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally), color = PrimaryTeal)
+          } else if (selectedAuditLogs.isEmpty()) {
+            Text("No audit history events recorded yet for this payment.", fontSize = 12.sp, color = TextSecondary)
+          } else {
+            selectedAuditLogs.forEach { entry ->
+              Surface(
+                color = DarkNavyBg,
+                shape = RoundedCornerShape(8.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+                modifier = Modifier.fillMaxWidth()
+              ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                  Text(
+                    "${entry.eventType}: ${entry.previousStatus.ifBlank { "NONE" }} → ${entry.newStatus}",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    color = PrimaryTeal
+                  )
+                  Text("Actor: ${entry.actorId} (${entry.actorRole})", fontSize = 11.sp, color = TextSecondary)
+                  if (entry.detailsJson.isNotBlank()) {
+                    Text(entry.detailsJson, fontSize = 10.sp, color = TextMuted)
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = { auditDialogPaymentId = null },
+          colors = ButtonDefaults.buttonColors(containerColor = PrimaryTeal),
+          modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+          Text("Close", color = DarkNavyBg, fontWeight = FontWeight.Bold)
+        }
+      }
     )
   }
 }

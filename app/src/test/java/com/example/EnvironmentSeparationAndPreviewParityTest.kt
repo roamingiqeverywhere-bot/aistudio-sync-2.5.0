@@ -255,8 +255,9 @@ class EnvironmentSeparationAndPreviewParityTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("demo_payment_blocked_banner").assertExists()
-        composeTestRule.onNodeWithTag("open_upi_app_button").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("submit_upi_verification_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("pay_with_google_pay_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("pay_with_razorpay_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("direct_upi_utr_input").assertDoesNotExist()
     }
 
     @Test

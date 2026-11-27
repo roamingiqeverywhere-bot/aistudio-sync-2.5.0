@@ -322,7 +322,7 @@ fun SupportChatDialog(
                                     quantity = prop.travellersCount.coerceAtLeast(1),
                                     guestName = guest,
                                     amountInr = prop.totalPriceInr,
-                                    paymentMode = "DIRECT_UPI",
+                                    paymentMode = "GOOGLE_PAY_DIRECT_UPI",
                                     notes = "Accepted proposal ${prop.proposalId}",
                                     datesSubtitleOverride = "${prop.durationDays} Days • ${prop.travellersCount} Travelers"
                                   )
@@ -357,7 +357,7 @@ fun SupportChatDialog(
                           onPaymentSubmitted = { txn ->
                             prop.status = "ACCEPTED"
                             pendingProposalUpiBooking = null
-                            Toast.makeText(context, "Proposal payment initiated (${txn.transactionId}). Status: ${txn.status}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "Google Pay payment ${txn.verificationStatus} (${txn.transactionId}).", Toast.LENGTH_LONG).show()
                           },
                           onDismiss = { pendingProposalUpiBooking = null }
                         )

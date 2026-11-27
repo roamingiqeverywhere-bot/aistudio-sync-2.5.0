@@ -79,7 +79,7 @@ fun StayDetailsScreen(
   var couponCode by remember { mutableStateOf("") }
   var discountAmount by remember { mutableIntStateOf(0) }
   var couponMessage by remember { mutableStateOf("") }
-  var selectedPaymentMode by remember { mutableStateOf("Direct UPI") }
+  var selectedPaymentMode by remember { mutableStateOf("Google Pay") }
   var confirmedBookingRecord by remember { mutableStateOf<BookingRecord?>(null) }
   var isProcessingBooking by remember { mutableStateOf(false) }
 
@@ -927,7 +927,7 @@ fun StayDetailsScreen(
             }
           }
 
-          4 -> { // STEP 4: PAYMENT SELECTION
+          4 -> { // STEP 4: GOOGLE PAY DIRECT UPI CHECKOUT
             Surface(
               shape = RoundedCornerShape(8.dp),
               color = DarkNavySecondary,
@@ -941,49 +941,35 @@ fun StayDetailsScreen(
               ) {
                 Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = PrimaryTeal, modifier = Modifier.size(18.dp))
                 Column {
-                  Text("DIRECT UPI OR PAY AT HOTEL", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryTeal)
-                  Text("Pay instantly via Razorpay (UPI/Cards/NetBanking) or Direct UPI with server verification.", fontSize = 11.sp, color = TextSecondary)
+                  Text("GOOGLE PAY DIRECT UPI", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryTeal)
+                  Text("Pay directly with Google Pay (roamingiq@ptyes). Confirmed once server verification settles.", fontSize = 11.sp, color = TextSecondary)
                 }
               }
             }
 
-            val paymentOptions = listOf(
-              "Razorpay" to "Instant UPI, Cards & NetBanking (Server-verified)",
-              "Direct UPI" to "Open UPI App & Pay directly (Admin verification required)",
-              "Pay at Hotel" to "Pay during check-in (Awaiting operator confirmation)"
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              paymentOptions.forEach { (mode, desc) ->
-                val isSelected = selectedPaymentMode == mode
-                Surface(
-                  shape = RoundedCornerShape(10.dp),
-                  color = if (isSelected) DarkNavySecondary else Color.Transparent,
-                  border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (isSelected) PrimaryTeal else CardBorder
-                  ),
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { selectedPaymentMode = mode }
-                    .testTag("payment_mode_$mode")
-                ) {
-                  Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                  ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                      Text(mode, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
-                      Text(desc, fontSize = 12.sp, color = TextSecondary)
-                    }
-                    RadioButton(
-                      selected = isSelected,
-                      onClick = { selectedPaymentMode = mode },
-                      colors = RadioButtonDefaults.colors(selectedColor = PrimaryTeal)
-                    )
-                  }
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = DarkNavySecondary,
+              border = androidx.compose.foundation.BorderStroke(1.dp, PrimaryTeal),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable { selectedPaymentMode = "Google Pay" }
+                .testTag("checkout_google_pay_option")
+            ) {
+              Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text("Google Pay", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                  Text("Pay directly via Google Pay (UPI • INR)", fontSize = 12.sp, color = TextSecondary)
                 }
+                RadioButton(
+                  selected = true,
+                  onClick = { selectedPaymentMode = "Google Pay" },
+                  colors = RadioButtonDefaults.colors(selectedColor = PrimaryTeal)
+                )
               }
             }
 
@@ -998,7 +984,7 @@ fun StayDetailsScreen(
                   showDirectUpiModal = false
                   confirmedBookingRecord = pendingBookingForUpi
                   checkoutStep = 5
-                  Toast.makeText(context, "Direct UPI Payment Submitted! Ref: ${txn.transactionId}", Toast.LENGTH_LONG).show()
+                  Toast.makeText(context, "Google Pay Payment ${txn.verificationStatus}: ${txn.transactionId}", Toast.LENGTH_LONG).show()
                 },
                 onDismiss = { showDirectUpiModal = false }
               )
@@ -1007,14 +993,12 @@ fun StayDetailsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
               OutlinedButton(
                 onClick = { checkoutStep = 3 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
                 border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
               ) { Text("Back") }
               Button(
                 onClick = {
-                  val isDirectUpi = selectedPaymentMode == "Direct UPI"
-                  val isRazorpay = selectedPaymentMode == "Razorpay"
                   val roomObj = selectedRoom
                   if (roomObj != null && roomObj.availableCount < roomsQuantity) {
                     Toast.makeText(context, "Inventory error: Room no longer available!", Toast.LENGTH_LONG).show()
@@ -1033,16 +1017,12 @@ fun StayDetailsScreen(
                       subItemId = selectedRoom?.id ?: "r1",
                       guestName = leadGuestName,
                       amountInr = totalPayable,
-                      paymentMode = when {
-                        isRazorpay -> "RAZORPAY"
-                        isDirectUpi -> "DIRECT_UPI"
-                        else -> selectedPaymentMode
-                      },
+                      paymentMode = "GOOGLE_PAY_DIRECT_UPI",
                       datesSubtitleOverride = "$checkInDate - $checkOutDate ($nights Nights)"
                     )
                     isProcessingBooking = false
                     res.onSuccess { backendRecord ->
-                      if ((isDirectUpi || isRazorpay) && backendRecord.status != "SIMULATED") {
+                      if (backendRecord.status != "SIMULATED") {
                         pendingBookingForUpi = backendRecord
                         showDirectUpiModal = true
                       } else {
@@ -1056,6 +1036,7 @@ fun StayDetailsScreen(
                 },
                 modifier = Modifier
                   .weight(2f)
+                  .heightIn(min = 48.dp)
                   .testTag("confirm_pay_button"),
                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryTeal),
                 enabled = !isProcessingBooking
@@ -1064,11 +1045,7 @@ fun StayDetailsScreen(
                   CircularProgressIndicator(modifier = Modifier.size(20.dp), color = DarkNavyBg)
                 } else {
                   Text(
-                    when (selectedPaymentMode) {
-                      "Razorpay" -> "Pay ₹$totalPayable via Razorpay"
-                      "Direct UPI" -> "Pay ₹$totalPayable via Direct UPI"
-                      else -> "Submit Reservation Request"
-                    },
+                    "Pay ₹$totalPayable with Google Pay",
                     color = DarkNavyBg,
                     fontWeight = FontWeight.Bold
                   )
@@ -1078,7 +1055,7 @@ fun StayDetailsScreen(
           }
 
           5 -> { // STEP 5: SUBMISSION / VERIFICATION STATUS
-            val isConfirmed = confirmedBookingRecord?.status == "CONFIRMED"
+            val isConfirmed = confirmedBookingRecord?.status == "CONFIRMED" || confirmedBookingRecord?.status == "PAID"
             Column(
               horizontalAlignment = Alignment.CenterHorizontally,
               verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1092,8 +1069,8 @@ fun StayDetailsScreen(
               )
               Text(
                 when (confirmedBookingRecord?.status) {
-                  "CONFIRMED" -> "Booking Confirmed!"
-                  "AWAITING_UPI_VERIFICATION" -> "Payment Submitted for Verification"
+                  "CONFIRMED", "PAID" -> "Booking Confirmed!"
+                  "AWAITING_UPI_VERIFICATION", "PAYMENT_PENDING" -> "Google Pay Payment Pending Verification"
                   else -> "Booking Request Submitted!"
                 },
                 fontWeight = FontWeight.Bold,
@@ -1117,10 +1094,10 @@ fun StayDetailsScreen(
               }
 
               Text(
-                if (confirmedBookingRecord?.status == "AWAITING_UPI_VERIFICATION") {
-                  "Your Direct UPI payment is queued for bank credit verification. Once confirmed by Admin, your voucher will unlock in My Trips."
+                if (isConfirmed) {
+                  "Your Google Pay payment is verified and your stay voucher is unlocked in My Trips."
                 } else {
-                  "Your stay request has been sent to the property operator for confirmation. Updates will be sent to $guestEmail."
+                  "Your Google Pay transfer is pending verification. Once verified on our server, your booking confirmation and voucher will unlock in My Trips."
                 },
                 fontSize = 12.sp,
                 color = TextSecondary,

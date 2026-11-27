@@ -111,7 +111,7 @@ class Phase25CompletenessTest {
                 when {
                     path == "/api/v1/payments/direct-upi/initiate" -> jsonResponse(
                         req, 200,
-                        """{"status":"INITIATED","transaction_id":"UPI-TXN-P25-1","booking_id":"BK-ITIN-P25-1","upi_id":"wanve.akash.63-2@okhdfcbank","payee_name":"Akash Wanve","amount_inr":999,"reference_number":"BK-ITIN-P25-1","message":"Initiated"}"""
+                        """{"status":"INITIATED","transaction_id":"UPI-TXN-P25-1","booking_id":"BK-ITIN-P25-1","upi_id":"roamingiq@ptyes","payee_name":"RoamingIQ","amount_inr":999,"reference_number":"BK-ITIN-P25-1","message":"Initiated"}"""
                     )
                     path == "/api/v1/payments/direct-upi/UPI-TXN-P25-1/submit-utr" -> {
                         val json = JSONObject(body)

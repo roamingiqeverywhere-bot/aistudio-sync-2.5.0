@@ -524,13 +524,28 @@ fun OperatorPortalScreen(onBack: () -> Unit) {
                     }
                   }
 
+                  val statusUpper = booking.status.uppercase()
+                  val paymentLabel = when (statusUpper) {
+                    "PAID", "CONFIRMED", "COMPLETED" -> "Paid & Verified"
+                    "AWAITING_UPI_VERIFICATION" -> "Pending Verification"
+                    "PAYMENT_PENDING" -> "Payment Pending"
+                    "PAYMENT_FAILED", "PAYMENT_REJECTED" -> "Payment Failed"
+                    "REFUND_PENDING" -> "Refund Pending"
+                    "REFUNDED" -> "Refunded"
+                    else -> statusUpper
+                  }
                   Text("Guest: ${booking.guestName} • ${booking.datesSubtitle}", fontSize = 12.sp, color = TextSecondary)
-                  Text("Total Paid by Guest: ${booking.amount}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = PrimaryTeal)
+                  Text("Booking Amount: ${booking.amount}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = PrimaryTeal)
+                  Text(
+                    "Payment: ${booking.paymentMode.ifBlank { "GOOGLE_PAY_DIRECT_UPI" }} • $paymentLabel",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (statusUpper in setOf("PAID", "CONFIRMED", "COMPLETED")) StatusGreen else AccentOrange
+                  )
 
                   Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     val isBusy = operatorActionBusyId == booking.bookingId
-                    val statusUpper = booking.status.uppercase()
-                    if (statusUpper in setOf("AWAITING_CONFIRMATION", "PENDING", "PAID", "AWAITING_UPI_VERIFICATION", "PAYMENT_PENDING")) {
+                    if (statusUpper in setOf("REQUESTED", "PENDING_OPERATOR_CONFIRMATION", "PENDING", "PAID")) {
                       Button(
                         onClick = {
                           if (!isBusy) {

@@ -517,6 +517,45 @@ class TestPhase2FcmStorageAndApk(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(dbg_rejected.status_code, 404)
                 self.assertEqual((await get_apk_distribution_metadata())["signing_status"], "REJECTED_DEBUG_CERTIFICATE")
 
+                # Reject release manifest signed by actual workspace debug.keystore SHA-256 (colon or bare hex)
+                Path(missing_manifest).write_text(
+                    json.dumps(
+                        {
+                            "package_name": "com.roamingiq.app.next",
+                            "version_name": "2.5.0",
+                            "version_code": 4,
+                            "build_type": "RELEASE",
+                            "signing_status": "RELEASE_SIGNED_VERIFIED",
+                            "signer_sha256": "61ecdb150b2786e0239d26d60d84c49e2e52494727637156298afe6533752ffa",
+                            "sha256": sha_hex,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                ws_dbg_rejected = await download_verified_release_apk()
+                self.assertEqual(ws_dbg_rejected.status_code, 404)
+                self.assertEqual((await get_apk_distribution_metadata())["signing_status"], "REJECTED_DEBUG_CERTIFICATE")
+
+                # Reject release manifest marked debuggable=True
+                Path(missing_manifest).write_text(
+                    json.dumps(
+                        {
+                            "package_name": "com.roamingiq.app.next",
+                            "version_name": "2.5.0",
+                            "version_code": 4,
+                            "build_type": "RELEASE",
+                            "signing_status": "RELEASE_SIGNED_VERIFIED",
+                            "signer_sha256": "AA:BB:CC:DD:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB",
+                            "debuggable": True,
+                            "sha256": sha_hex,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                dbg_flag_rejected = await download_verified_release_apk()
+                self.assertEqual(dbg_flag_rejected.status_code, 404)
+                self.assertEqual((await get_apk_distribution_metadata())["signing_status"], "REJECTED_DEBUGGABLE_APK")
+
                 # Reject checksum mismatch
                 Path(missing_manifest).write_text(
                     json.dumps(

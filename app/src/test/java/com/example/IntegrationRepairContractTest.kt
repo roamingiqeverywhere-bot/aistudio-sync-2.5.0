@@ -238,11 +238,11 @@ class IntegrationRepairContractTest {
                 when {
                     path == "/api/v1/payments/direct-upi/initiate" -> jsonResponse(
                         req, 200,
-                        """{"status":"AWAITING_UPI_VERIFICATION","transaction_id":"UPI-LIVE-777","booking_id":"BK_UPI_1","upi_id":"wanve.akash.63-2@okhdfcbank","payee_name":"Akash Wanve","amount_inr":6499,"reference_number":"REF-UPI-1","message":"Recorded"}"""
+                        """{"status":"AWAITING_UPI_VERIFICATION","transaction_id":"UPI-LIVE-777","booking_id":"BK_UPI_1","upi_id":"roamingiq@ptyes","payee_name":"RoamingIQ","amount_inr":6499,"reference_number":"REF-UPI-1","message":"Recorded"}"""
                     )
                     path == "/api/v1/payments/direct-upi/transactions" -> jsonResponse(
                         req, 200,
-                        """{"status":"SUCCESS","reconciliation_configured":$webhookConfiguredOnBackend,"transactions":[{"id":"UPI-LIVE-777","booking_id":"BK_UPI_1","user_id":"user_c1","customer_name":"Akash Wanve","upi_id":"wanve.akash.63-2@okhdfcbank","payee_name":"Akash Wanve","amount_inr":6499,"reference_number":"REF-UPI-1","status":"AWAITING_UPI_VERIFICATION","initiated_by":"user_c1","created_at":1000.0}]}"""
+                        """{"status":"SUCCESS","reconciliation_configured":$webhookConfiguredOnBackend,"transactions":[{"id":"UPI-LIVE-777","booking_id":"BK_UPI_1","user_id":"user_c1","customer_name":"Akash Wanve","upi_id":"roamingiq@ptyes","payee_name":"RoamingIQ","amount_inr":6499,"reference_number":"REF-UPI-1","status":"AWAITING_UPI_VERIFICATION","initiated_by":"user_c1","created_at":1000.0}]}"""
                     )
                     path == "/api/v1/payments/direct-upi/reconcile" -> {
                         val buffer = okio.Buffer()
@@ -265,9 +265,9 @@ class IntegrationRepairContractTest {
                                 req, 404,
                                 """{"detail":"Direct UPI transaction not found."}"""
                             )
-                            merchantVpa != "wanve.akash.63-2@okhdfcbank" -> jsonResponse(
+                            merchantVpa != "roamingiq@ptyes" -> jsonResponse(
                                 req, 400,
-                                """{"detail":"Merchant UPI ID mismatch: credited VPA '$merchantVpa' does not match expected 'wanve.akash.63-2@okhdfcbank'."}"""
+                                """{"detail":"Merchant UPI ID mismatch: credited VPA '$merchantVpa' does not match expected 'roamingiq@ptyes'."}"""
                             )
                             amount != 6499 -> jsonResponse(
                                 req, 400,
@@ -318,7 +318,7 @@ class IntegrationRepairContractTest {
         assertTrue(initRes.isSuccess)
         val txn = initRes.getOrThrow()
         assertEquals("UPI-LIVE-777", txn.transactionId)
-        assertEquals("wanve.akash.63-2@okhdfcbank", txn.upiIdUsed)
+        assertEquals("roamingiq@ptyes", txn.upiIdUsed)
         assertEquals("AWAITING_VERIFICATION", txn.status)
         assertEquals("AWAITING_UPI_VERIFICATION", booking.status)
 

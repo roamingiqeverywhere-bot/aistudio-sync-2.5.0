@@ -25,12 +25,17 @@
         android:glEsVersion="0x00020000"
         android:required="true" />
 
-    <!-- External Google Maps navigation intent package visibility (Android 11+) -->
+    <!-- External Google Maps & Google Pay Direct UPI package visibility (Android 11+) -->
     <queries>
         <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.google.android.apps.nbu.paisa.user" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="upi" />
         </intent>
     </queries>
 

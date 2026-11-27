@@ -390,7 +390,7 @@ class TestIntegrationRepairs(unittest.IsolatedAsyncioTestCase):
                     transaction_id=txn1,
                     utr_number="UTR555000111",
                     credited_amount_inr=4899,
-                    merchant_upi_id="wanve.akash.63-2@okhdfcbank",
+                    merchant_upi_id=settings.DIRECT_UPI_VPA,
                 ),
                 x_bank_signature=ok_sig,
                 authorization=f"Bearer {self.admin_token}",

@@ -640,7 +640,7 @@ class TestP1FinancialIntegrityRemediation(unittest.IsolatedAsyncioTestCase):
                         transaction_id=txn_id,
                         utr_number=utr,
                         credited_amount_inr=5400,
-                        merchant_upi_id="wanve.akash.63-2@okhdfcbank",
+                        merchant_upi_id=settings.DIRECT_UPI_VPA,
                     ),
                     x_bank_signature=bank_sig,
                     authorization=bad_auth,
@@ -667,7 +667,7 @@ class TestP1FinancialIntegrityRemediation(unittest.IsolatedAsyncioTestCase):
                         transaction_id=txn_id,
                         utr_number=utr,
                         credited_amount_inr=5400,
-                        merchant_upi_id="wanve.akash.63-2@okhdfcbank",
+                        merchant_upi_id=settings.DIRECT_UPI_VPA,
                     ),
                     x_bank_signature=bank_sig,
                     authorization=forbidden_tok,
@@ -710,7 +710,7 @@ class TestP1FinancialIntegrityRemediation(unittest.IsolatedAsyncioTestCase):
                 transaction_id=txn_id,
                 utr_number=utr,
                 credited_amount_inr=5400,
-                merchant_upi_id="wanve.akash.63-2@okhdfcbank",
+                merchant_upi_id=settings.DIRECT_UPI_VPA,
             ),
             x_bank_signature=bank_sig,
             authorization=tok_active,
@@ -925,7 +925,7 @@ class TestP1FinancialIntegrityRemediation(unittest.IsolatedAsyncioTestCase):
 
             with connect() as c:
                 applied = migration_runner.get_applied_migrations(c)
-                self.assertEqual(list(applied.keys()), ["001", "002", "003", "004", "005", "006", "007"])
+                self.assertEqual(list(applied.keys()), ["001", "002", "003", "004", "005", "006", "007", "008"])
 
             # Clear SQL log before executing runtime operations so we can assert ZERO runtime DDL
             # and confirm PostgreSQL FOR UPDATE row locks + atomic ON CONFLICT upsert!

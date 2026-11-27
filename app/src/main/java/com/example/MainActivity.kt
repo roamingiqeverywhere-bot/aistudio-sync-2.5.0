@@ -14,10 +14,8 @@ import androidx.compose.runtime.*
 import com.example.data.*
 import com.example.ui.screens.*
 import com.example.ui.theme.MyApplicationTheme
-import com.razorpay.PaymentData
-import com.razorpay.PaymentResultWithDataListener
 
-class MainActivity : ComponentActivity(), PaymentResultWithDataListener {
+class MainActivity : ComponentActivity() {
   private val pendingNotificationNavTargetState = mutableStateOf<String?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,7 +23,6 @@ class MainActivity : ComponentActivity(), PaymentResultWithDataListener {
     enableEdgeToEdge()
     RoamingRepository.initializeWithContext(applicationContext)
     FcmNotificationManager.ensureNotificationChannels(applicationContext)
-    RazorpayCheckoutManager.initialize(applicationContext)
     pendingNotificationNavTargetState.value = FcmNotificationManager.extractNavTargetFromIntent(intent)
     setContent {
       MyApplicationTheme {
@@ -425,14 +422,6 @@ class MainActivity : ComponentActivity(), PaymentResultWithDataListener {
     FcmNotificationManager.extractNavTargetFromIntent(intent)?.let { target ->
       pendingNotificationNavTargetState.value = target
     }
-  }
-
-  override fun onPaymentSuccess(razorpayPaymentId: String?, paymentData: PaymentData?) {
-    RazorpayCheckoutManager.onActivityPaymentSuccess(razorpayPaymentId, paymentData)
-  }
-
-  override fun onPaymentError(errorCode: Int, response: String?, paymentData: PaymentData?) {
-    RazorpayCheckoutManager.onActivityPaymentError(errorCode, response, paymentData)
   }
 }
 

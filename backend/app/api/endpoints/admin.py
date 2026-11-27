@@ -1,6 +1,6 @@
 import time
 try:
-    from fastapi import APIRouter, Depends, Header, HTTPException
+    from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 except ImportError:
     class APIRouter:
         def __init__(self, *args, **kwargs): pass
@@ -15,6 +15,14 @@ except ImportError:
             self.detail = detail
     def Header(default=None): return default
     def Depends(dependency=None): return dependency
+    def Query(default=None, **kwargs): return default
+    class Response:
+        def __init__(self, content="", media_type="", status_code=200, headers=None, **kwargs):
+            self.content = content
+            self.media_type = media_type
+            self.status_code = status_code
+            self.headers = headers or {}
+            self.body = content.encode("utf-8") if isinstance(content, str) else (content or b"")
 
 try:
     from pydantic import BaseModel
@@ -26,12 +34,14 @@ except ImportError:
         def dict(self):
             return self.__dict__
 
+import csv
+import io
 from typing import Dict, Any, Optional, List
 from ...core.config import settings
 from ...core.cache import cache
 from ...core.rate_limiter import rate_limiter
 from ...core.auth import require_admin_key, log_security_event
-from ...core.db import connect, get_database_status
+from ...core.db import connect, get_database_status, is_database_ready
 from ...services.firestore_sync import firestore_sync
 
 router = APIRouter(prefix="/admin", tags=["Admin Portal & Platform Management"])
@@ -257,6 +267,46 @@ async def get_business_reports(
         "recent_activities": recent_activities,
         "filters": {"start_date": start_date, "end_date": end_date},
     }
+
+
+@router.get("/reports/export", dependencies=[Depends(require_admin_key)])
+async def export_business_reports(
+    format: str = "csv",
+    start_date: Optional[float] = None,
+    end_date: Optional[float] = None,
+):
+    rep = await get_business_reports(start_date=start_date, end_date=end_date)
+    if (format or "csv").lower() == "csv":
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["metric", "value"])
+        for k, v in rep.items():
+            if not isinstance(v, (dict, list)):
+                writer.writerow([k, v])
+            elif isinstance(v, dict):
+                for sub_k, sub_v in v.items():
+                    writer.writerow([f"{k}_{sub_k}", sub_v])
+        csv_str = output.getvalue()
+        return {
+            "status": "SUCCESS",
+            "format": "csv",
+            "content": csv_str,
+            "filename": f"roamingiq_business_report_{int(time.time())}.csv",
+        }
+    else:
+        from ...services.excel_service import build_xlsx_bytes
+        rows = []
+        for k, v in rep.items():
+            if not isinstance(v, (dict, list)):
+                rows.append([str(k), str(v)])
+        xlsx_bytes = build_xlsx_bytes("BusinessReports", ["Metric", "Value"], rows)
+        return {
+            "status": "SUCCESS",
+            "format": "xlsx",
+            "size_bytes": len(xlsx_bytes),
+            "filename": f"roamingiq_business_report_{int(time.time())}.xlsx",
+        }
+
 
 
 import json
@@ -940,40 +990,232 @@ async def approve_or_reject_operator_bus_schedule(
     return {"status": "SUCCESS", "schedule_id": schedule_id, "approval_status": decision, "is_active": bool(is_active)}
 
 
-@router.get("/reports/export", dependencies=[Depends(require_admin_key)])
-async def export_business_reports(
-    start_date: Optional[float] = None,
-    end_date: Optional[float] = None,
-    format: str = "csv",
-):
-    """Exports real database analytics metrics as CSV or Excel (.xlsx)."""
-    report = await get_business_reports(start_date=start_date, end_date=end_date)
-    rows = [
-        {"metric": k, "value": json.dumps(v) if isinstance(v, (dict, list)) else str(v)}
-        for k, v in report.items()
-        if k != "recent_activities"
-    ]
-    fmt = (format or "csv").strip().lower()
-    if fmt == "xlsx":
-        from ...services.excel_service import build_xlsx_bytes
-        xlsx_bytes = build_xlsx_bytes("Analytics Report", ["metric", "value"], [[r["metric"], r["value"]] for r in rows])
-        return {
-            "status": "SUCCESS",
-            "format": "xlsx",
-            "filename": "roamingiq_analytics_report.xlsx",
-            "size_bytes": len(xlsx_bytes),
-            "rows": rows,
-        }
-    lines = ["metric,value"]
-    for r in rows:
-        safe_v = str(r["value"]).replace('"', '""')
-        lines.append(f"\"{r['metric']}\",\"{safe_v}\"")
+@router.get("/monitoring/summary", dependencies=[Depends(require_admin_key)])
+async def admin_monitoring_summary():
+    start_t = time.time()
+    db_ready = is_database_ready()
+    latency_ms = round((time.time() - start_t) * 1000, 2)
+    db_status = get_database_status()
+    now = time.time()
+    with connect() as c:
+        total_bookings = c.execute("SELECT COUNT(*) FROM bookings").fetchone()[0]
+        pending_payments = c.execute(
+            "SELECT COUNT(*) FROM direct_upi_transactions WHERE UPPER(verification_status) IN ('PENDING_VERIFICATION', 'MANUAL_REVIEW', 'INITIATED')"
+        ).fetchone()[0]
+        failed_payments = c.execute(
+            "SELECT COUNT(*) FROM direct_upi_transactions WHERE UPPER(verification_status) IN ('FAILED', 'CANCELLED', 'EXPIRED')"
+        ).fetchone()[0]
+        unverified_bookings = c.execute(
+            "SELECT COUNT(*) FROM bookings WHERE UPPER(status) IN ('AWAITING_UPI_VERIFICATION', 'PAYMENT_PENDING', 'PAYMENT_FAILED')"
+        ).fetchone()[0]
+        active_alerts = c.execute(
+            "SELECT COUNT(*) FROM system_alerts WHERE UPPER(status) != 'RESOLVED'"
+        ).fetchone()[0]
     return {
         "status": "SUCCESS",
-        "format": "csv",
-        "filename": "roamingiq_analytics_report.csv",
-        "content": "\n".join(lines),
-        "rows": rows,
+        "service_status": "OPERATIONAL" if db_ready else "DEGRADED",
+        "api_health": "HEALTHY",
+        "database_status": db_status,
+        "database_latency_ms": latency_ms,
+        "application_version": "2.6.0",
+        "metrics": {
+            "total_bookings": int(total_bookings),
+            "pending_payments": int(pending_payments),
+            "failed_payments": int(failed_payments),
+            "unverified_bookings": int(unverified_bookings),
+            "active_system_alerts": int(active_alerts),
+        },
+        "firestore_mirror": firestore_sync.get_status(),
+        "last_successful_health_check": now,
+        "timestamp": now,
     }
+
+
+@router.get("/intelligence/analytics", dependencies=[Depends(require_admin_key)])
+async def admin_business_intelligence(
+    start_date: Optional[float] = Query(None),
+    end_date: Optional[float] = Query(None),
+):
+    now = time.time()
+    s_date = start_date if start_date is not None else (now - 30 * 86400)
+    e_date = end_date if end_date is not None else now
+    with connect() as c:
+        rev_rows = c.execute(
+            "SELECT amount_paid_inr, status, created_at, category, item_title FROM bookings WHERE created_at BETWEEN ? AND ?",
+            (s_date, e_date),
+        ).fetchall()
+        total_verified_rev = sum(int(r["amount_paid_inr"] or 0) for r in rev_rows if str(r["status"]).upper() in ("PAID", "CONFIRMED", "ACCEPTED", "COMPLETED"))
+        day_start = now - 86400
+        week_start = now - 7 * 86400
+        month_start = now - 30 * 86400
+        today_rev = sum(int(r["amount_paid_inr"] or 0) for r in rev_rows if r["created_at"] >= day_start and str(r["status"]).upper() in ("PAID", "CONFIRMED", "ACCEPTED", "COMPLETED"))
+        week_rev = sum(int(r["amount_paid_inr"] or 0) for r in rev_rows if r["created_at"] >= week_start and str(r["status"]).upper() in ("PAID", "CONFIRMED", "ACCEPTED", "COMPLETED"))
+        month_rev = sum(int(r["amount_paid_inr"] or 0) for r in rev_rows if r["created_at"] >= month_start and str(r["status"]).upper() in ("PAID", "CONFIRMED", "ACCEPTED", "COMPLETED"))
+        pending_rev = sum(int(r["amount_paid_inr"] or 0) for r in rev_rows if str(r["status"]).upper() in ("PAYMENT_PENDING", "AWAITING_UPI_VERIFICATION", "REFUND_PENDING"))
+
+        total_bks = len(rev_rows)
+        confirmed_bks = sum(1 for r in rev_rows if str(r["status"]).upper() in ("CONFIRMED", "PAID", "ACCEPTED", "COMPLETED"))
+        pending_bks = sum(1 for r in rev_rows if str(r["status"]).upper() in ("PAYMENT_PENDING", "AWAITING_UPI_VERIFICATION", "REFUND_PENDING"))
+        cancelled_bks = sum(1 for r in rev_rows if str(r["status"]).upper() == "CANCELLED")
+        conversion_rate = round((confirmed_bks / total_bks * 100), 2) if total_bks > 0 else 0.0
+
+        cust_rows = c.execute("SELECT id, created_at FROM users WHERE role='CUSTOMER' AND created_at BETWEEN ? AND ?", (s_date, e_date)).fetchall()
+        total_customers = len(cust_rows)
+        new_registrations = sum(1 for r in cust_rows if r["created_at"] >= week_start)
+
+        op_rows = c.execute("SELECT id, business_name, status FROM operators").fetchall()
+        operators_summary = []
+        for op in op_rows:
+            op_id = op["id"]
+            op_bks = c.execute("SELECT status, amount_paid_inr FROM bookings WHERE operator_id=?", (op_id,)).fetchall()
+            operators_summary.append({
+                "operator_id": op_id,
+                "business_name": op["business_name"],
+                "status": op["status"],
+                "total_bookings": len(op_bks),
+                "confirmed_bookings": sum(1 for b in op_bks if str(b["status"]).upper() in ("CONFIRMED", "PAID", "ACCEPTED", "COMPLETED")),
+            })
+
+        package_rev: Dict[str, int] = {}
+        package_counts: Dict[str, int] = {}
+        for r in rev_rows:
+            title = r["item_title"] or "General Service"
+            amt = int(r["amount_paid_inr"] or 0)
+            if str(r["status"]).upper() in ("PAID", "CONFIRMED", "ACCEPTED", "COMPLETED"):
+                package_rev[title] = package_rev.get(title, 0) + amt
+            package_counts[title] = package_counts.get(title, 0) + 1
+        top_packages = sorted(
+            [{"package_title": k, "bookings_count": v, "revenue_inr": package_rev.get(k, 0)} for k, v in package_counts.items()],
+            key=lambda x: x["revenue_inr"],
+            reverse=True,
+        )[:10]
+
+    return {
+        "status": "SUCCESS",
+        "date_range": {"start_date": s_date, "end_date": e_date},
+        "revenue_analytics": {
+            "total_verified_revenue_inr": total_verified_rev,
+            "today_verified_revenue_inr": today_rev,
+            "this_week_verified_revenue_inr": week_rev,
+            "this_month_verified_revenue_inr": month_rev,
+            "pending_unverified_revenue_inr": pending_rev,
+        },
+        "booking_analytics": {
+            "total_bookings": total_bks,
+            "confirmed_bookings": confirmed_bks,
+            "pending_bookings": pending_bks,
+            "cancelled_bookings": cancelled_bks,
+            "booking_conversion_rate_percent": conversion_rate,
+        },
+        "customer_analytics": {
+            "total_registered_customers": total_customers,
+            "new_registrations_last_7_days": new_registrations,
+        },
+        "operator_analytics": operators_summary,
+        "package_destination_analytics": top_packages,
+    }
+
+
+@router.get("/alerts", dependencies=[Depends(require_admin_key)])
+async def list_system_alerts(status: Optional[str] = None):
+    with connect() as c:
+        if status and status.strip().upper() != "ALL":
+            rows = c.execute("SELECT * FROM system_alerts WHERE UPPER(status)=? ORDER BY created_at DESC LIMIT 100", (status.strip().upper(),)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM system_alerts ORDER BY created_at DESC LIMIT 100").fetchall()
+    return {"status": "SUCCESS", "alerts": [dict(r) for r in rows]}
+
+
+@router.post("/alerts/{alert_id}/resolve", dependencies=[Depends(require_admin_key)])
+async def resolve_system_alert(
+    alert_id: str,
+    admin_auth: Dict[str, Any] = Depends(require_admin_key),
+):
+    now = time.time()
+    admin_id = (admin_auth.get("sub") or "admin") if isinstance(admin_auth, dict) else "admin"
+    with connect() as c:
+        row = c.execute("SELECT * FROM system_alerts WHERE id=?", (alert_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="System alert not found")
+        c.execute("UPDATE system_alerts SET status='RESOLVED', resolved_at=?, resolved_by=? WHERE id=?", (now, admin_id, alert_id))
+        updated = dict(c.execute("SELECT * FROM system_alerts WHERE id=?", (alert_id,)).fetchone())
+    log_security_event("SYSTEM_ALERT_RESOLVED", admin_id, "ADMIN", "SUCCESS", f"Resolved alert {alert_id}", target_resource_id=alert_id)
+    return {"status": "SUCCESS", "alert": updated}
+
+
+def _sanitize_csv_field(val: Any) -> str:
+    s = str(val if val is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        s = "'" + s
+    return s
+
+
+@router.get("/reports/csv/export", dependencies=[Depends(require_admin_key)])
+async def export_csv_report(
+    report_type: str = Query("bookings", regex="^(bookings|payments|revenue|customers|operators|packages)$"),
+    start_date: Optional[float] = Query(None),
+    end_date: Optional[float] = Query(None),
+):
+    now = time.time()
+    s_date = start_date if start_date is not None else (now - 30 * 86400)
+    e_date = end_date if end_date is not None else now
+    output = io.StringIO()
+    writer = csv.writer(output)
+    with connect() as c:
+        if report_type == "bookings":
+            writer.writerow(["Booking ID", "User ID", "Item Title", "Category", "Amount (INR)", "Status", "Date", "Reference Number", "Guest Name", "Payment Mode", "Created At"])
+            rows = c.execute("SELECT * FROM bookings WHERE created_at BETWEEN ? AND ? ORDER BY created_at DESC", (s_date, e_date)).fetchall()
+            for r in rows:
+                d = dict(r)
+                writer.writerow([
+                    _sanitize_csv_field(d.get("id")),
+                    _sanitize_csv_field(d.get("user_id")),
+                    _sanitize_csv_field(d.get("item_title")),
+                    _sanitize_csv_field(d.get("category")),
+                    _sanitize_csv_field(d.get("amount_paid_inr")),
+                    _sanitize_csv_field(d.get("status")),
+                    _sanitize_csv_field(d.get("date")),
+                    _sanitize_csv_field(d.get("reference_number")),
+                    _sanitize_csv_field(d.get("guest_name")),
+                    _sanitize_csv_field(d.get("payment_mode")),
+                    _sanitize_csv_field(d.get("created_at")),
+                ])
+        elif report_type == "payments":
+            writer.writerow(["Payment ID", "Booking ID", "User ID", "Customer Name", "UPI ID", "Amount (INR)", "Status", "Verification Status", "UPI Txn ID", "UTR", "Created At"])
+            rows = c.execute("SELECT * FROM direct_upi_transactions WHERE created_at BETWEEN ? AND ? ORDER BY created_at DESC", (s_date, e_date)).fetchall()
+            for r in rows:
+                d = dict(r)
+                writer.writerow([
+                    _sanitize_csv_field(d.get("id")),
+                    _sanitize_csv_field(d.get("booking_id")),
+                    _sanitize_csv_field(d.get("user_id")),
+                    _sanitize_csv_field(d.get("customer_name")),
+                    _sanitize_csv_field(d.get("upi_id")),
+                    _sanitize_csv_field(d.get("amount_inr")),
+                    _sanitize_csv_field(d.get("status")),
+                    _sanitize_csv_field(d.get("verification_status")),
+                    _sanitize_csv_field(d.get("upi_txn_id")),
+                    _sanitize_csv_field(d.get("reference_number")),
+                    _sanitize_csv_field(d.get("created_at")),
+                ])
+        else:
+            writer.writerow(["ID", "Name / Title", "Status", "Created At"])
+            rows = c.execute("SELECT id, business_name as title, status, created_at FROM operators ORDER BY created_at DESC").fetchall()
+            for r in rows:
+                d = dict(r)
+                writer.writerow([
+                    _sanitize_csv_field(d.get("id")),
+                    _sanitize_csv_field(d.get("title")),
+                    _sanitize_csv_field(d.get("status")),
+                    _sanitize_csv_field(d.get("created_at")),
+                ])
+    csv_data = output.getvalue()
+    filename = f"roamingiq_{report_type}_report_{int(now)}.csv"
+    return Response(
+        content=csv_data,
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
 
 

@@ -100,7 +100,7 @@ class DirectUpiPaymentIntegrationTest {
     RoamingRepository.upiAccountConfigs.clear()
     RoamingRepository.upiAccountConfigs.addAll(
       listOf(
-        UpiAccountConfig("upi_01", "wanve.akash.63-2@okhdfcbank", "Akash Wanve", "https://example.com/qr.png", isActive = true, isDefault = true, bankName = "HDFC Bank", accountType = "SAVINGS")
+        UpiAccountConfig("upi_01", "roamingiq@ptyes", "RoamingIQ", "", isActive = true, isDefault = true, bankName = "Paytm Payments / Yes Bank UPI", accountType = "CURRENT")
       )
     )
     configureMockReconciliationBackend()
@@ -118,11 +118,11 @@ class DirectUpiPaymentIntegrationTest {
     assertFalse(rzpStatus.isConfigured)
     assertEquals("", rzpStatus.keyId)
 
-    // 2. Verify Direct UPI active account points to Akash Wanve's HDFC UPI ID
+    // 2. Verify Direct UPI active account points to RoamingIQ merchant UPI ID
     val upiAccount = RoamingRepository.getActiveUpiAccount()
     assertNotNull(upiAccount)
-    assertEquals("wanve.akash.63-2@okhdfcbank", upiAccount?.upiId)
-    assertEquals("Akash Wanve", upiAccount?.payeeName)
+    assertEquals("roamingiq@ptyes", upiAccount?.upiId)
+    assertEquals("RoamingIQ", upiAccount?.payeeName)
     assertTrue(upiAccount?.isActive == true)
   }
 

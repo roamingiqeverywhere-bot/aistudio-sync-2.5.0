@@ -10,11 +10,7 @@ except ImportError:
         def put(self, *args, **kwargs): return lambda f: f
         def patch(self, *args, **kwargs): return lambda f: f
         def delete(self, *args, **kwargs): return lambda f: f
-    class HTTPException(Exception):
-        def __init__(self, status_code: int, detail: str = ""):
-            super().__init__(detail)
-            self.status_code = status_code
-            self.detail = detail
+    from ...core.auth import HTTPException
     def Depends(dependency=None): return dependency
 
 try:
@@ -270,18 +266,19 @@ async def process_booking_action(
 
         action_upper = body.action.upper()
         if action_upper == "ACCEPT":
-            if b.get("status") == "AWAITING_UPI_VERIFICATION":
+            current_bk_status = str(b.get("status") or "").strip().upper()
+            if current_bk_status in ("AWAITING_UPI_VERIFICATION", "PAYMENT_PENDING", "PAYMENT_FAILED", "PAYMENT_REJECTED"):
                 log_security_event(
                     "OPERATOR_UPI_BYPASS_BLOCKED",
                     current_user.get("user_id"),
                     "OPERATOR",
                     "FORBIDDEN",
-                    f"Operator '{op_id}' attempted to ACCEPT booking '{booking_id}' awaiting Direct UPI bank reconciliation",
+                    f"Operator '{op_id}' attempted to ACCEPT booking '{booking_id}' in payment state '{current_bk_status}'",
                     target_resource_id=booking_id,
                 )
                 raise HTTPException(
                     status_code=403,
-                    detail="Cannot accept a booking while payment is awaiting Direct UPI bank reconciliation.",
+                    detail="Cannot accept a booking while payment is pending verification or unpaid.",
                 )
             new_status = "ACCEPTED"
         elif action_upper == "REJECT":

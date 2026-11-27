@@ -92,8 +92,8 @@ class Settings:
 
         # Direct UPI Bank Reconciliation Secret (Authoritative webhook verification)
         self.BANK_RECONCILIATION_SECRET: str = os.getenv("BANK_RECONCILIATION_SECRET", "").strip()
-        self.DIRECT_UPI_VPA: str = os.getenv("DIRECT_UPI_VPA", "wanve.akash.63-2@okhdfcbank").strip()
-        self.DIRECT_UPI_PAYEE_NAME: str = os.getenv("DIRECT_UPI_PAYEE_NAME", "Akash Wanve (RoamingIQ)").strip()
+        self.DIRECT_UPI_VPA: str = os.getenv("DIRECT_UPI_VPA", "roamingiq@ptyes").strip()
+        self.DIRECT_UPI_PAYEE_NAME: str = os.getenv("DIRECT_UPI_PAYEE_NAME", "RoamingIQ").strip()
 
         # Cloud Media Storage Configuration
         self.CLOUDINARY_URL: str = os.getenv("CLOUDINARY_URL", "")

@@ -173,17 +173,26 @@ class TestAuditRemediation250(unittest.IsolatedAsyncioTestCase):
                 for m in r.methods:
                     fastapi_routes.add((m.upper(), norm_path))
 
+        main_src = (repo_root / "backend/app/main.py").read_text(encoding="utf-8")
+        mount_prefixes = {
+            mod_name: mount_pref
+            for mod_name, mount_pref in re.findall(
+                r'app\.include_router\(\s*([a-zA-Z0-9_]+)\.router\s*,\s*prefix\s*=\s*"([^"]*)"',
+                main_src,
+            )
+        }
+
         endpoints_dir = repo_root / "backend/app/api/endpoints"
         for py_file in endpoints_dir.glob("*.py"):
             src = py_file.read_text(encoding="utf-8")
             m_pref = re.search(r'APIRouter\([^)]*prefix\s*=\s*"([^"]*)"', src)
-            prefix = "/api/v1" + (m_pref.group(1) if m_pref else "")
+            base_mount = mount_prefixes.get(py_file.stem, "/api/v1")
+            prefix = base_mount.rstrip("/") + (m_pref.group(1) if m_pref else "")
             for method, sub in re.findall(r'@router\.(get|post|put|patch|delete)\(\s*"([^"]*)"', src):
                 full_path = prefix.rstrip("/") + ("/" + sub.lstrip("/") if sub else "")
                 norm_path = re.sub(r"\{[^}]+\}", "{param}", full_path)
                 fastapi_routes.add((method.upper(), norm_path))
 
-        main_src = (repo_root / "backend/app/main.py").read_text(encoding="utf-8")
         for method, p in re.findall(r'@app\.(get|post|put|patch|delete)\(\s*"([^"]+)"', main_src):
             norm_path = re.sub(r"\{[^}]+\}", "{param}", p)
             fastapi_routes.add((method.upper(), norm_path))

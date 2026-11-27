@@ -912,6 +912,64 @@ CREATE INDEX IF NOT EXISTS idx_private_storage_operator ON private_storage_objec
 CREATE INDEX IF NOT EXISTS idx_private_storage_booking ON private_storage_objects(booking_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_private_storage_category ON private_storage_objects(category, deleted_at);
 
+-- Google Pay Direct UPI Integration Parity (Migration 008 Parity)
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS transaction_ref VARCHAR(128) DEFAULT '';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS currency VARCHAR(16) NOT NULL DEFAULT 'INR';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS payment_app VARCHAR(32) NOT NULL DEFAULT 'GOOGLE_PAY';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS payment_app_package VARCHAR(128) NOT NULL DEFAULT 'com.google.android.apps.nbu.paisa.user';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS upi_txn_id VARCHAR(128) DEFAULT '';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS gpay_response_status VARCHAR(64) DEFAULT '';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS gpay_approval_ref_no VARCHAR(128) DEFAULT '';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS gpay_raw_response TEXT DEFAULT '';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS verification_status VARCHAR(64) NOT NULL DEFAULT 'PENDING_VERIFICATION';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS initiated_at DOUBLE PRECISION;
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS response_received_at DOUBLE PRECISION;
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS failure_reason TEXT DEFAULT '';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS reconciliation_evidence TEXT DEFAULT '';
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS updated_at DOUBLE PRECISION;
+ALTER TABLE direct_upi_transactions ADD COLUMN IF NOT EXISTS expires_at DOUBLE PRECISION;
+
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS reservation_expires_at DOUBLE PRECISION;
+
+CREATE TABLE IF NOT EXISTS payment_audit_logs (
+    id VARCHAR(64) PRIMARY KEY,
+    payment_id VARCHAR(64) NOT NULL,
+    booking_id VARCHAR(64) NOT NULL,
+    actor_id VARCHAR(64) DEFAULT '',
+    actor_role VARCHAR(32) NOT NULL DEFAULT 'SYSTEM',
+    event_type VARCHAR(64) NOT NULL,
+    previous_status VARCHAR(64) DEFAULT '',
+    new_status VARCHAR(64) DEFAULT '',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at DOUBLE PRECISION NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_direct_upi_transaction_ref_unique
+    ON direct_upi_transactions(transaction_ref)
+    WHERE transaction_ref IS NOT NULL AND transaction_ref != '';
+CREATE INDEX IF NOT EXISTS idx_direct_upi_verification_status ON direct_upi_transactions(verification_status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_direct_upi_expires_at ON direct_upi_transactions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_bookings_reservation_expires ON bookings(status, reservation_expires_at);
+CREATE INDEX IF NOT EXISTS idx_payment_audit_logs_payment ON payment_audit_logs(payment_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payment_audit_logs_booking ON payment_audit_logs(booking_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS system_alerts (
+    id VARCHAR(64) PRIMARY KEY,
+    category VARCHAR(64) NOT NULL,
+    severity VARCHAR(32) NOT NULL DEFAULT 'WARNING',
+    message TEXT NOT NULL,
+    details_json TEXT DEFAULT '{}',
+    status VARCHAR(32) NOT NULL DEFAULT 'UNREAD',
+    created_at DOUBLE PRECISION NOT NULL,
+    resolved_at DOUBLE PRECISION,
+    resolved_by VARCHAR(64)
+);
+
+CREATE INDEX IF NOT EXISTS idx_system_alerts_status_severity ON system_alerts(status, severity);
+CREATE INDEX IF NOT EXISTS idx_system_alerts_category ON system_alerts(category);
+CREATE INDEX IF NOT EXISTS idx_system_alerts_created_at ON system_alerts(created_at);
+
+
 
 
 

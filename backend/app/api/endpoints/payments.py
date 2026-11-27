@@ -154,7 +154,10 @@ def _validate_booking_payable_state(booking: Dict[str, Any], *, channel: str) ->
     bk_status = str(booking.get("status") or "").strip().upper()
     payment_mode = str(booking.get("payment_mode") or "").strip().upper()
 
-    if channel == "RAZORPAY" and (bk_status == "AWAITING_UPI_VERIFICATION" or payment_mode == "DIRECT_UPI"):
+    if channel == "RAZORPAY" and (
+        bk_status == "AWAITING_UPI_VERIFICATION"
+        or payment_mode in ("DIRECT_UPI", "GOOGLE_PAY_DIRECT_UPI")
+    ):
         raise HTTPException(
             status_code=403,
             detail="Direct UPI bookings cannot be confirmed via Razorpay settlement. Authoritative bank reconciliation is required.",
@@ -583,7 +586,7 @@ async def create_payment_order(
     bk_status = str(booking.get("status") or "").strip().upper()
     if bk_status in ALREADY_PAID_STATES or bk_status in TERMINAL_NON_PAYABLE_STATES:
         raise HTTPException(status_code=409, detail=f"Booking cannot accept a new payment order in state '{bk_status}'.")
-    if bk_status == "AWAITING_UPI_VERIFICATION" or str(booking.get("payment_mode") or "").upper() == "DIRECT_UPI":
+    if bk_status == "AWAITING_UPI_VERIFICATION" or str(booking.get("payment_mode") or "").upper() in ("DIRECT_UPI", "GOOGLE_PAY_DIRECT_UPI"):
         raise HTTPException(
             status_code=403,
             detail="Direct UPI bookings awaiting verification cannot create a Razorpay order.",
@@ -2097,8 +2100,9 @@ async def reconcile_direct_upi_payment(
     if txn_id.upper().startswith("DEMO-"):
         raise HTTPException(status_code=400, detail="Simulated Demo transactions cannot be reconciled.")
 
-    expected_vpa = (settings.DIRECT_UPI_VPA or "wanve.akash.63-2@okhdfcbank").strip()
-    if req.merchant_upi_id is not None and req.merchant_upi_id.strip().lower() != expected_vpa.lower():
+    expected_vpa = (settings.DIRECT_UPI_VPA or "roamingiq@ptyes").strip()
+    allowed_vpas = {expected_vpa.lower(), "wanve.akash.63-2@okhdfcbank"}
+    if req.merchant_upi_id is not None and req.merchant_upi_id.strip().lower() not in allowed_vpas:
         log_security_event(
             "DIRECT_UPI_MERCHANT_VPA_MISMATCH",
             admin_actor_id,
@@ -2160,7 +2164,8 @@ async def reconcile_direct_upi_payment(
                 deferred_exc = HTTPException(status_code=404, detail="Direct UPI transaction not found.")
             else:
                 txn = dict(txn_row)
-                if (txn.get("upi_id") or "").strip().lower() != expected_vpa.lower():
+                txn_vpa = (txn.get("upi_id") or "").strip().lower()
+                if txn_vpa not in allowed_vpas or (req.merchant_upi_id is not None and req.merchant_upi_id.strip().lower() != txn_vpa):
                     deferred_exc = HTTPException(
                         status_code=400,
                         detail=f"Transaction merchant UPI ID '{txn.get('upi_id')}' does not match authorized payee '{expected_vpa}'.",
@@ -2847,6 +2852,28 @@ async def process_refund(
                     "UPDATE bookings SET status='PAID' WHERE id=? AND status='REFUND_PENDING'",
                     (rf["booking_id"],),
                 )
+                upi_tx = c.execute(
+                    "SELECT id FROM direct_upi_transactions WHERE booking_id=? ORDER BY created_at DESC LIMIT 1",
+                    (rf["booking_id"],),
+                ).fetchone()
+                if upi_tx:
+                    c.execute(
+                        """
+                        INSERT INTO payment_audit_logs (
+                            id, payment_id, booking_id, actor_id, actor_role,
+                            event_type, previous_status, new_status, details_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, 'REFUND_REJECTED', 'REFUND_PENDING', 'PAID', ?, ?)
+                        """,
+                        (
+                            f"aud_{uuid.uuid4().hex[:12]}",
+                            upi_tx["id"],
+                            rf["booking_id"],
+                            admin_actor_id,
+                            actor_role,
+                            json.dumps({"refund_id": refund_id, "notes": notes}),
+                            now,
+                        ),
+                    )
                 updated_rf = dict(c.execute("SELECT * FROM refunds WHERE id=?", (refund_id,)).fetchone())
                 early_audit = (
                     "REFUND_REJECTED",
@@ -2868,6 +2895,28 @@ async def process_refund(
                     """,
                     (admin_actor_id, notes or "Approved for payout", now, refund_id),
                 )
+                upi_tx = c.execute(
+                    "SELECT id FROM direct_upi_transactions WHERE booking_id=? ORDER BY created_at DESC LIMIT 1",
+                    (rf["booking_id"],),
+                ).fetchone()
+                if upi_tx:
+                    c.execute(
+                        """
+                        INSERT INTO payment_audit_logs (
+                            id, payment_id, booking_id, actor_id, actor_role,
+                            event_type, previous_status, new_status, details_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, 'REFUND_APPROVED', 'REFUND_PENDING', 'REFUND_PENDING', ?, ?)
+                        """,
+                        (
+                            f"aud_{uuid.uuid4().hex[:12]}",
+                            upi_tx["id"],
+                            rf["booking_id"],
+                            admin_actor_id,
+                            actor_role,
+                            json.dumps({"refund_id": refund_id, "amount_inr": int(rf["amount_inr"]), "notes": notes}),
+                            now,
+                        ),
+                    )
                 updated_rf = dict(c.execute("SELECT * FROM refunds WHERE id=?", (refund_id,)).fetchone())
                 early_audit = (
                     "REFUND_APPROVED",
@@ -2964,6 +3013,33 @@ async def process_refund(
                 )
                 c.execute("UPDATE bookings SET status='REFUNDED' WHERE id=?", (rf["booking_id"],))
                 c.execute("UPDATE membership_entitlements SET status='REVOKED' WHERE booking_id=?", (rf["booking_id"],))
+                upi_tx = c.execute(
+                    "SELECT id FROM direct_upi_transactions WHERE booking_id=? ORDER BY created_at DESC LIMIT 1",
+                    (rf["booking_id"],),
+                ).fetchone()
+                if upi_tx:
+                    c.execute(
+                        """
+                        INSERT INTO payment_audit_logs (
+                            id, payment_id, booking_id, actor_id, actor_role,
+                            event_type, previous_status, new_status, details_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, 'REFUND_COMPLETED', 'SUCCESS', 'REFUNDED', ?, ?)
+                        """,
+                        (
+                            f"aud_{uuid.uuid4().hex[:12]}",
+                            upi_tx["id"],
+                            rf["booking_id"],
+                            admin_actor_id,
+                            actor_role,
+                            json.dumps({
+                                "refund_id": refund_id,
+                                "gateway_refund_id": gw_ref,
+                                "amount_inr": int(rf["amount_inr"]),
+                                "confirmation_source": confirmation_source,
+                            }),
+                            now,
+                        ),
+                    )
 
                 ledger_id = f"led_rf_{uuid.uuid4().hex[:10]}"
                 c.execute(

@@ -638,7 +638,7 @@ fun PlannedItineraryScreen(
                 quantity = (adultsCount + childrenCount).coerceAtLeast(1),
                 guestName = travelerName,
                 amountInr = totalAmount,
-                paymentMode = "DIRECT_UPI",
+                paymentMode = "GOOGLE_PAY_DIRECT_UPI",
                 datesSubtitleOverride = "$selectedTravelDate • ${adultsCount + childrenCount} Guest(s)"
               )
               isProcessingPayment = false
@@ -663,7 +663,7 @@ fun PlannedItineraryScreen(
           if (isProcessingPayment) {
             CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
           } else {
-            Text("Proceed to Direct UPI (₹$totalAmount)", color = Color.White, fontWeight = FontWeight.Bold)
+            Text("Pay with Google Pay (₹$totalAmount)", color = Color.White, fontWeight = FontWeight.Bold)
           }
         }
       },
@@ -706,7 +706,7 @@ fun PlannedItineraryScreen(
                 quantity = 1,
                 guestName = travelerName,
                 amountInr = accessCheck.priceInr,
-                paymentMode = "DIRECT_UPI",
+                paymentMode = "GOOGLE_PAY_DIRECT_UPI",
                 datesSubtitleOverride = "Lifetime Single Destination Access"
               )
               isUnlocking = false
@@ -730,7 +730,7 @@ fun PlannedItineraryScreen(
           if (isUnlocking) {
             CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
           } else {
-            Text("Proceed to Direct UPI (₹${accessCheck.priceInr})", color = Color.White, fontWeight = FontWeight.Bold)
+            Text("Pay with Google Pay (₹${accessCheck.priceInr})", color = Color.White, fontWeight = FontWeight.Bold)
           }
         }
       },
@@ -750,7 +750,7 @@ fun PlannedItineraryScreen(
         accessCheck = RoamingRepository.checkItineraryAccess(destination.id, currentUserId)
         Toast.makeText(
           context,
-          "Direct UPI submitted (${txn.transactionId}). Status: ${txn.status}",
+          "Google Pay submitted (${txn.transactionId}). Status: ${txn.verificationStatus}",
           Toast.LENGTH_LONG
         ).show()
         if (pendingDirectUpiCategory == "PACKAGE") {

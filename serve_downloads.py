@@ -30,6 +30,18 @@ class APKDownloadHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/vnd.android.package-archive")
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
             self.send_header("Access-Control-Allow-Origin", "*")
+        elif clean_path.endswith(".zip"):
+            filename = os.path.basename(clean_path)
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Access-Control-Allow-Origin", "*")
+        elif clean_path.endswith(".tar.gz") or clean_path.endswith(".tgz"):
+            filename = os.path.basename(clean_path)
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Access-Control-Allow-Origin", "*")
         super().end_headers()
 
 def run():

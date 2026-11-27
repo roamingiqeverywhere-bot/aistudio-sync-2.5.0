@@ -63,7 +63,7 @@ from .api.endpoints import (
     chat, planner, destinations, admin, research, knowledge, trips,
     bus_routes, auth, bookings, operators, payments, expenses,
     packages, activities, community, chat_community, support, media, notifications,
-    itineraries, excel, private_storage
+    itineraries, excel, private_storage, google_pay_upi
 )
 
 @asynccontextmanager
@@ -93,11 +93,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Known Android debug signing certificate SHA-256 — NEVER accepted as an official release signer
+# Known Android debug signing certificate SHA-256 digests — NEVER accepted as an official release signer
 KNOWN_DEBUG_SIGNER_SHA256 = (
     "61:EC:DB:15:3C:18:17:E7:2B:E7:D7:5F:EE:05:13:94:"
     "57:C1:84:88:1F:68:3E:A4:FA:AD:29:B8:95:CD:47:8A"
 )
+ACTUAL_WORKSPACE_DEBUG_SIGNER_SHA256 = (
+    "61:EC:DB:15:0B:27:86:E0:23:9D:26:D6:0D:84:C4:9E:"
+    "2E:52:49:47:27:63:71:56:29:8A:FE:65:33:75:2F:FA"
+)
+_BLOCKED_DEBUG_SIGNER_HEX = {
+    KNOWN_DEBUG_SIGNER_SHA256.replace(":", "").upper(),
+    ACTUAL_WORKSPACE_DEBUG_SIGNER_SHA256.replace(":", "").upper(),
+}
 APP_PACKAGE_NAME = "com.roamingiq.app.next"
 APP_VERSION_NAME = "2.5.0"
 APP_VERSION_CODE = 4
@@ -172,9 +180,14 @@ def _resolve_verified_release_apk() -> dict:
         base["signing_status"] = "UNVERIFIED_RELEASE_ARTIFACT"
         base["reason"] = "Release manifest is not marked RELEASE_SIGNED_VERIFIED."
         return base
-    if not signer_sha256 or signer_sha256 == KNOWN_DEBUG_SIGNER_SHA256:
+    normalized_signer_hex = signer_sha256.replace(":", "").upper()
+    if not normalized_signer_hex or normalized_signer_hex in _BLOCKED_DEBUG_SIGNER_HEX:
         base["signing_status"] = "REJECTED_DEBUG_CERTIFICATE"
         base["reason"] = "Debug-signed APK cannot be served as an official production release."
+        return base
+    if bool(manifest.get("debuggable", False)):
+        base["signing_status"] = "REJECTED_DEBUGGABLE_APK"
+        base["reason"] = "Debuggable APK (application-debuggable=true) cannot be served as an official production release."
         return base
     if not expected_sha256 or actual_sha256.lower() != expected_sha256:
         base["signing_status"] = "CHECKSUM_MISMATCH"
@@ -468,6 +481,7 @@ app.include_router(auth.router, prefix="/api/v1")
 app.include_router(bookings.router, prefix="/api/v1")
 app.include_router(operators.router, prefix="/api/v1")
 app.include_router(payments.router, prefix="/api/v1")
+app.include_router(google_pay_upi.router, prefix="/api")
 
 # Packages & Activities Endpoints
 app.include_router(packages.router, prefix="/api/v1")

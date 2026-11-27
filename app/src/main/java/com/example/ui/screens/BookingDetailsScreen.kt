@@ -182,8 +182,8 @@ fun BookingDetailsScreen(
 
             TimelineStep(
               stepNumber = 2,
-              title = if (isSettledStatus) "Payment & Confirmation Verified" else "Awaiting Payment Reconciliation",
-              subtitle = if (isSettledStatus) "Confirmed & voucher unlocked" else "Pay via Direct UPI and await bank reconciliation",
+              title = if (isSettledStatus) "Payment & Confirmation Verified" else "Awaiting Payment Verification",
+              subtitle = if (isSettledStatus) "Confirmed & voucher unlocked" else "Pay via Google Pay and await server verification",
               isDone = isSettledStatus,
               isCurrent = !isSettledStatus && !isCancelledStatus
             )

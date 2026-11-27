@@ -187,10 +187,11 @@ async def create_booking(
         ref_no = f"REF-{cat_upper[:3]}-{uuid.uuid4().hex[:6].upper()}"
         initial_status = "PENDING_OPERATOR_CONFIRMATION" if body.payment_mode == "ASSISTED_OPERATOR_CONFIRMATION" else "REQUESTED"
         now = time.time()
+        res_expires_at = now + 1800
 
         c.execute("""
-        INSERT INTO bookings (id, user_id, operator_id, item_id, item_title, category, amount_paid_inr, status, date, reference_number, guest_name, sub_item_id, payment_mode, passenger_count, passenger_phone, notes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO bookings (id, user_id, operator_id, item_id, item_title, category, amount_paid_inr, status, date, reference_number, guest_name, sub_item_id, payment_mode, passenger_count, passenger_phone, notes, reservation_expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             booking_id,
             user_id,
@@ -208,6 +209,7 @@ async def create_booking(
             pax,
             body.passenger_phone or "",
             body.notes or "",
+            res_expires_at,
             now
         ))
 
@@ -325,8 +327,8 @@ async def update_booking_status(
                 )
             elif target_status not in ("ACCEPTED", "REJECTED", "CONFIRMED"):
                 raise HTTPException(status_code=403, detail=f"Operators cannot set booking status to '{target_status}'")
-            elif target_status == "CONFIRMED" and current_status == "AWAITING_UPI_VERIFICATION":
-                raise HTTPException(status_code=403, detail="Operators cannot confirm a booking awaiting Direct UPI bank reconciliation")
+            elif target_status == "CONFIRMED" and current_status in ("AWAITING_UPI_VERIFICATION", "PAYMENT_PENDING", "PAYMENT_FAILED", "PAYMENT_REJECTED"):
+                raise HTTPException(status_code=403, detail="Operators cannot confirm a booking awaiting payment verification")
         else:
             # Customer can only cancel their own booking
             if b["user_id"] != user_id:

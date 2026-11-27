@@ -1088,9 +1088,9 @@ data class UpiAccountConfig(
   val qrCodeUrl: String,
   var isActive: Boolean = true,
   var isDefault: Boolean = false,
-  val paymentInstructions: String = "Open any UPI app (GPay, PhonePe, Paytm, BHIM), scan QR or enter UPI ID. Submit payment and note reference.",
-  val validityMinutes: Int = 15,
-  val bankName: String = "ICICI Bank",
+  val paymentInstructions: String = "Tap 'Pay with Google Pay' to pay directly to RoamingIQ (roamingiq@ptyes). Payment status remains pending until verified.",
+  val validityMinutes: Int = 30,
+  val bankName: String = "Paytm Payments / Yes Bank UPI",
   val accountType: String = "CURRENT",
   val createdAt: String = "2026-11-01"
 )
@@ -1099,7 +1099,7 @@ data class DirectUpiTransaction(
   val transactionId: String,
   val bookingId: String,
   val customerId: String = "user_01",
-  val customerName: String = "Akash Wanve",
+  val customerName: String = "RoamingIQ Traveler",
   val upiAccountId: String,
   val upiIdUsed: String,
   val payeeName: String,
@@ -1112,7 +1112,35 @@ data class DirectUpiTransaction(
   var verifiedBy: String? = null,
   var rejectionReason: String? = null,
   var matchedBankTransactionId: String? = null,
-  var adminNotes: String? = null
+  var adminNotes: String? = null,
+  val transactionRef: String = referenceNumber,
+  val verificationStatus: String = "INITIATED", // INITIATED, PENDING_VERIFICATION, SUCCESS, FAILED, CANCELLED, MANUAL_REVIEW, EXPIRED
+  val paymentApp: String = "GOOGLE_PAY",
+  val paymentAppPackage: String = "com.google.android.apps.nbu.paisa.user",
+  val upiTxnId: String = "",
+  val gpayResponseStatus: String = "",
+  val gpayApprovalRefNo: String = "",
+  val failureReason: String = "",
+  val reconciliationEvidence: String = "",
+  val itemTitle: String = "",
+  val category: String = "",
+  val bookingStatus: String = "",
+  val invoiceNumber: String? = null,
+  val verificationAutomated: Boolean = false,
+  val upiIntentUri: String = ""
+)
+
+data class PaymentAuditLogEntry(
+  val id: String,
+  val paymentId: String,
+  val bookingId: String,
+  val actorId: String,
+  val actorRole: String,
+  val eventType: String,
+  val previousStatus: String,
+  val newStatus: String,
+  val detailsJson: String,
+  val createdAt: Double
 )
 
 data class BankIncomingTransaction(
